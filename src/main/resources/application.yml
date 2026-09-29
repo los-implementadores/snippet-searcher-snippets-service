@@ -1,0 +1,48 @@
+server:
+  port: ${PORT:8080}
+
+spring:
+  application:
+    name: snippets
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/snippets}
+    username: ${DB_USER:snippets}
+    password: ${DB_PASSWORD:snippets}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  servlet:
+    multipart:
+      max-file-size: 1MB
+      max-request-size: 2MB
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # OAuth provider (Auth0 tenant), e.g. https://<tenant>.auth0.com/
+          issuer-uri: ${AUTH_ISSUER_URI}
+          audiences: ${AUTH_AUDIENCE}
+
+storage:
+  # in-memory until the bucket adapter exists; the adapter should activate on its own value
+  type: ${STORAGE_TYPE:in-memory}
+  container: ${STORAGE_CONTAINER:snippets}
+
+permissions:
+  url: ${PERMISSIONS_SERVICE_URL:http://localhost:8081}
+
+languages:
+  providers:
+    printscript:
+      url: ${PRINTSCRIPT_SERVICE_URL:http://localhost:8082}
+      extension: ps
+      versions:
+        - "1.0"
+        - "1.1"
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
