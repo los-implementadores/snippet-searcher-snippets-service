@@ -1,27 +1,30 @@
 # Snippet Searcher - Snippets service
 
 Snippets service for Snippet Searcher. It owns snippet metadata, source code (stored in a bucket)
-and test cases. It relies on other services, each in its own repository:
+and test cases. It doesn't know any other service of the platform: everything that isn't the user
+waiting for an answer goes through two Redis Streams, and the event mediator routes them (see
+[snippet-searcher-infra](https://github.com/los-implementadores/snippet-searcher-infra)).
 
-| Dependency  | Repository                   | What it does                                       | Port in this repo                  |
-|-------------|------------------------------|----------------------------------------------------|------------------------------------|
-| OAuth (Auth0) | external                   | Authenticates users; issues the JWT                | Spring resource server             |
-| Permissions | separate repo                | Who collaborates on which snippet (sharing)        | `permission.PermissionClient`      |
-| Language    | one repo per language (PrintScript today) | Validate, lint and format code        | `language.LanguageClient`          |
-| Bucket      | implementation provided by the course | Stores the snippet source             | `storage.ObjectStorage`            |
+| Talks to | How | What for | Port in this repo |
+|----------|-----|----------|-------------------|
+| Auth0 | JWT validation | Authenticates users | Spring resource server |
+| Language service (one per language) | HTTP, synchronous | Validate a snippet before saving it | `language.LanguageClient` |
+| Bucket (the course's asset service) | HTTP, synchronous | Store the source code | `storage.ObjectStorage` |
+| Its streams `snippets.out` / `snippets.in` | Redis Streams | Lint, format, sharing, rule changes | `events.EventPublisher`, `events.MessageHandler` |
 
 ```
             Web UI --(Bearer JWT from Auth0)--> snippets
-                                                   |-- Postgres (metadata, lint results, tests)
-                                                   |-- ObjectStorage (source code, key = snippet id)
-                                                   |-- permissions service (HTTP, same JWT)
-                                                   `-- language service per language (HTTP, same JWT)
+                                                   |-- Postgres (metadata, lint results, shares, tests, outbox)
+                                                   |-- Blob Storage: asset service (source code)
+                                                   |-- Language Service: POST /validate (only call the user waits for)
+                                                   |-- publishes to  snippets.out --.
+                                                   `-- consumes from snippets.in  <--'-- event mediator
 ```
 
 ## Stack
 
-Java 17, Spring Boot 3.5, Gradle (Kotlin DSL), Postgres + Flyway, JUnit 5.
-Same quality gates as PrintScript: Spotless (google-java-format), Checkstyle, PMD.
+Java 17, Spring Boot 3.5, Gradle (Kotlin DSL), Postgres + Flyway, Redis Streams, JUnit 5 +
+Testcontainers. Same quality gates as PrintScript: Spotless (google-java-format), Checkstyle, PMD.
 
 ```bash
 ./gradlew build            # compile + spotless + checkstyle + pmd + tests
@@ -29,52 +32,60 @@ Same quality gates as PrintScript: Spotless (google-java-format), Checkstyle, PM
 ./gradlew installGitHooks  # pre-commit / pre-push hooks
 ```
 
-Run locally:
+`RedisStreamsTest` runs against a real Redis with Testcontainers and is skipped when Docker isn't
+available. `src/test/resources/docker-java.properties` pins the Docker API version, because Docker
+Engine 29 rejects the old one Testcontainers 1.21 asks for by default.
+
+Run locally, with Postgres, Redis and the asset service in Docker:
 
 ```bash
-docker compose up -d snippets-db
+docker compose up -d snippets-db redis asset-service azurite
 AUTH_ISSUER_URI=https://<tenant>.auth0.com/ AUTH_AUDIENCE=<api-audience> ./gradlew bootRun
 ```
 
-| Variable                   | Default                                   |
-|----------------------------|-------------------------------------------|
-| `AUTH_ISSUER_URI`          | required                                  |
-| `AUTH_AUDIENCE`            | required                                  |
+| Variable | Default |
+|----------|---------|
+| `AUTH_ISSUER_URI` | required |
+| `AUTH_AUDIENCE` | required |
 | `DB_URL` / `DB_USER` / `DB_PASSWORD` | `jdbc:postgresql://localhost:5432/snippets`, `snippets`, `snippets` |
-| `PERMISSIONS_SERVICE_URL`  | `http://localhost:8081`                   |
-| `PRINTSCRIPT_SERVICE_URL`  | `http://localhost:8082`                   |
-| `STORAGE_TYPE`             | `in-memory`                               |
-| `STORAGE_CONTAINER`        | `snippets`                                |
+| `REDIS_HOST` / `REDIS_PORT` | `localhost`, `6379` |
+| `EVENTS_OUTBOUND_STREAM` / `EVENTS_INBOUND_STREAM` | `snippets.out`, `snippets.in` |
+| `STORAGE_TYPE` | `asset-service` (`in-memory` only for tests) |
+| `ASSET_SERVICE_URL` | `http://localhost:8081` |
+| `STORAGE_CONTAINER` | `snippets` |
+| `PRINTSCRIPT_SERVICE_URL` | `http://localhost:8082` |
 
 ## Authentication and authorization
 
 - Every endpoint except `/actuator/health` requires `Authorization: Bearer <jwt>`.
 - The user id is the token `sub` claim.
-- The token is forwarded as-is to permissions and language services.
 - **Owner**: stored on the snippet (`owner_id`). Full access.
-- **Collaborator**: any user the permissions service grants `READ` to. Can read the snippet and
-  its tests; cannot modify, delete or share them.
+- **Collaborator**: a user the snippet was shared with. Sharing happens in the permissions service,
+  which announces it; this service keeps a local copy (`snippet_share`), so reading a snippet never
+  calls another service. Collaborators can read the snippet and its tests; they cannot modify,
+  delete or share them.
 - A snippet the caller cannot read answers `404` (existence is not leaked). A visible snippet the
   caller cannot modify answers `403`.
 
 ## API
 
-| Method | Path                                   | User story | Notes |
-|--------|----------------------------------------|-----------|-------|
-| POST   | `/snippets` (JSON)                     | #3 | `{name, description, language, version, content}` |
-| POST   | `/snippets` (multipart)                | #1 | fields `name, description, language, version` + part `file` |
-| PUT    | `/snippets/{id}` (JSON)                | #4 | partial: only fields sent change |
-| PUT    | `/snippets/{id}` (multipart)           | #2 | partial: `file` and any metadata field |
-| GET    | `/snippets`                            | #5 | `relation=OWNED\|SHARED\|ALL`, `name` (contains), `language`, `compliance`, `page`, `size`, `sort=name,asc` (sortable: name, language, version, compliance, createdAt, updatedAt) |
-| GET    | `/snippets/{id}`                       | #6 | includes content and failing lint rules |
-| DELETE | `/snippets/{id}`                       | - | owner only; deletes tests, content and grants |
-| POST   | `/snippets/{id}/shares`                | #7 | `{userId}`; owner only |
-| GET    | `/snippets/{id}/download?formatted=`   | #13 | original or formatted file |
-| GET    | `/snippets/{id}/tests`                 | #8 | owner and collaborators |
-| POST   | `/snippets/{id}/tests`                 | #8 | `{name, inputs[], expectedOutputs[]}`; owner only |
-| PUT    | `/snippets/{id}/tests/{testId}`        | #8 | owner only |
-| DELETE | `/snippets/{id}/tests/{testId}`        | #8 | owner only |
-| GET    | `/languages`                           | - | supported languages and versions |
+| Method | Path | User story | Notes |
+|--------|------|------------|-------|
+| POST | `/snippets` (JSON) | #3 | `{name, description, language, version, content}` |
+| POST | `/snippets` (multipart) | #1 | fields `name, description, language, version` + part `file` |
+| PUT | `/snippets/{id}` (JSON) | #4 | partial: only fields sent change |
+| PUT | `/snippets/{id}` (multipart) | #2 | partial: `file` and any metadata field |
+| GET | `/snippets` | #5 | `relation=OWNED\|SHARED\|ALL`, `name` (contains), `language`, `compliance`, `page`, `size`, `sort=name,asc` (sortable: name, language, version, compliance, createdAt, updatedAt) |
+| GET | `/snippets/{id}` | #6 | includes content and failing lint rules |
+| DELETE | `/snippets/{id}` | - | owner only; deletes tests and content |
+| GET | `/snippets/{id}/download?formatted=` | #13 | original or formatted file; `409` while the formatted version isn't ready |
+| GET | `/snippets/{id}/tests` | #8 | owner and collaborators |
+| POST | `/snippets/{id}/tests` | #8 | `{name, inputs[], expectedOutputs[]}`; owner only |
+| PUT | `/snippets/{id}/tests/{testId}` | #8 | owner only |
+| DELETE | `/snippets/{id}/tests/{testId}` | #8 | owner only |
+| GET | `/languages` | - | supported languages and versions |
+
+Sharing (US #7) is not here: the UI asks the permissions service, which announces it with an event.
 
 Errors use RFC 7807 (`application/problem+json`). An invalid snippet answers `422` with every
 broken rule:
@@ -87,33 +98,17 @@ broken rule:
 }
 ```
 
-Creating or updating a snippet: the language service validates it (blocking). Then it is linted
-and the result stored as `compliance` (`COMPLIANT`, `NOT_COMPLIANT`, `PENDING`). Lint never blocks
-a save: if the language service is down while linting, compliance stays `PENDING`.
+Creating or updating content, language or version: the language service validates it (blocking,
+the user sees the broken rules). The snippet is saved with `compliance: PENDING` and `snippet-saved`
+is published; lint and format results arrive later as messages. Renaming or changing the
+description doesn't validate or analyze again.
 
-## Contracts other services must implement
-
-### Permissions service
-
-```
-POST   /permissions                                     body {resourceId: uuid, userId, permission: "READ"}
-GET    /permissions/check?resourceId=&userId=&permission=  -> {allowed: boolean}
-GET    /permissions/resources?userId=&permission=          -> [uuid]
-DELETE /permissions/resources/{resourceId}                  (remove every grant on the snippet)
-```
-
-`POST` must be idempotent (sharing twice is fine). The user search for the share dialog (US #7,
-filter while typing) belongs to the permissions service or to Auth0, not here.
-
-### Language service (one per language)
+## Language service contract (synchronous)
 
 ```
-POST /validate  {content, version}          -> {violations: [{rule, message, line, column}]}   (empty = valid)
-POST /lint      {content, version, ownerId} -> {violations: [{rule, message, line, column}]}
-POST /format    {content, version, ownerId} -> {content}
+POST /validate  {content, version}  -> {violations: [{rule, message, line, column}]}   (empty = valid)
 ```
 
-`ownerId` lets the language service apply the owner's lint / format rules (US #11 and #14).
 To add a language, deploy a service with this contract and register it:
 
 ```yaml
@@ -125,35 +120,72 @@ languages:
       versions: ["1.0", "1.1"]
 ```
 
-## Bucket adapter
+## Events contract (asynchronous)
 
-The service only knows `storage.ObjectStorage`:
+Every stream entry has four fields: `id` (unique per message; a message sent again keeps its id),
+`type`, `correlationId` and `payload` (JSON). This service doesn't know who consumes what it
+publishes nor who produces what it consumes: the event mediator translates between services.
 
-```java
-public interface ObjectStorage {
-  void put(String container, String key, byte[] content);   // overwrite if it exists
-  Optional<byte[]> get(String container, String key);
-  void delete(String container, String key);                // no-op if missing
-}
+### Published to `snippets.out`
+
+| Type | When | Payload |
+|------|------|---------|
+| `snippet-saved` | A snippet is created, or its content, language or version changes | `{snippetId, ownerId, language, version, content, lintRevision, formatRevision}` |
+| `snippet-deleted` | A snippet is deleted | `{snippetId, ownerId}` |
+| `snippet-needs-lint` | The owner's lint rules or the parser changed | `{snippetId, ownerId, language, version, content, revision}` |
+| `snippet-needs-format` | The owner's format rules changed | `{snippetId, ownerId, language, version, content, revision}` |
+
+Events are written to an outbox table in the same transaction as the change and relayed to Redis
+afterwards: saving never depends on Redis, and an event is published at least once. Consumers must
+deduplicate by `id`.
+
+### Consumed from `snippets.in`
+
+| Type | Effect | Payload |
+|------|--------|---------|
+| `lint-result` | Stores compliance and violations | `{snippetId, revision, violations: [{rule, message, line, column}]}` |
+| `format-result` | Stores the formatted version in the bucket | `{snippetId, revision, content}` |
+| `share-added` | The user can read the snippet and its tests | `{snippetId, userId}` |
+| `relint-owner` | Publishes `snippet-needs-lint` for each of the owner's snippets in that language | `{ownerId, language}` |
+| `reformat-owner` | Publishes `snippet-needs-format` for each of the owner's snippets in that language | `{ownerId, language}` |
+| `revalidate-language` | Publishes `snippet-needs-lint` for every snippet of the language | `{language, version}` |
+
+Results must echo the `revision` they answer (`lintRevision` or `formatRevision` from
+`snippet-saved`, or `revision` from a `snippet-needs-*`). A result for an older revision is
+discarded, so a late answer for old content or old rules never overwrites a newer one.
+
+Example of a full flow, with the mediator in between:
+
+```
+snippets.out    snippet-saved {snippetId: s1, lintRevision: 1, formatRevision: 1, content: ...}
+  mediator  ->  printscript.in  lint + format
+printscript.out lint-finished ...
+  mediator  ->  snippets.in     lint-result {snippetId: s1, revision: 1, violations: []}   => COMPLIANT
 ```
 
-Until the real bucket exists, `InMemoryObjectStorage` is active (`storage.type=in-memory`). To plug
-in the course bucket, write an adapter that wraps it, activated by its own `storage.type`:
+### Failures
 
-```java
-@Component
-@ConditionalOnProperty(name = "storage.type", havingValue = "bucket")
-public class BucketObjectStorage implements ObjectStorage {
-  private final TheirBucketClient bucket;
-  // translate put/get/delete to their API; wrap their errors in DownstreamServiceException
-}
-```
+- Each message is acknowledged only after it was handled. One that fails stays pending and is
+  retried after `events.retry-after` (30 s); after `events.max-deliveries` (5) attempts it is copied
+  to `snippets.in.dead` with an `error` field and acknowledged, so it never blocks the rest.
+- A message with an unknown type or an invalid payload goes to `snippets.in.dead` right away.
+- Each message id is processed once (`processed_message` table).
+- When rules change, a snippet whose content is missing from the bucket is skipped and the rest
+  are processed (US #12, #15). If the bucket is down, the whole message is retried later.
 
-and run with `STORAGE_TYPE=bucket`.
+## Bucket
+
+The service only knows `storage.ObjectStorage` (`put`, `get`, `delete`). `AssetServiceObjectStorage`
+implements it with the course's asset service (`/v1/asset/{container}/{key}`); the original is
+stored under the snippet id and the formatted version under `<id>.formatted`.
+`InMemoryObjectStorage` (`STORAGE_TYPE=in-memory`) is only for tests.
 
 ## Not done yet
 
-- US #9, #10, #12, #15 are covered later in the course (test runs, interactive execution, async
-  formatting / linting over all snippets).
-- US #16 (run tests on every update) needs a test runner in the language service.
-- Re-validating every snippet when a new parser version is released.
+- US #9 and #10 (running a test or a snippet while watching its output) are covered later in the
+  course.
+- US #16 (run every test on each update): the language service would need the tests in
+  `snippet-saved`, and there is no `tests-result` message yet.
+- Several replicas relay the outbox independently, so an event can be published more than once
+  (consumers deduplicate by `id`).
+- Streams and `processed_message` are never trimmed.

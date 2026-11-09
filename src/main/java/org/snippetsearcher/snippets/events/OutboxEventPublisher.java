@@ -1,0 +1,49 @@
+package org.snippetsearcher.snippets.events;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.UUID;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Transactional outbox: the event is stored in the same transaction as the change that caused it,
+ * and {@link OutboxRelay} publishes it to Redis afterwards. Saving a snippet never depends on Redis
+ * being up, and a change is never committed without its event (or the other way around).
+ */
+@Component
+public class OutboxEventPublisher implements EventPublisher {
+
+  private final JdbcTemplate jdbc;
+  private final ObjectMapper json;
+
+  public OutboxEventPublisher(JdbcTemplate jdbc, ObjectMapper json) {
+    this.jdbc = jdbc;
+    this.json = json;
+  }
+
+  @Override
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void publish(String type, Object payload) {
+    jdbc.update(
+        "INSERT INTO outbox_message (message_id, type, correlation_id, payload, created_at)"
+            + " VALUES (?, ?, ?, ?, ?)",
+        UUID.randomUUID().toString(),
+        type,
+        CorrelationIds.currentOrNew(),
+        toJson(payload),
+        OffsetDateTime.now(ZoneOffset.UTC));
+  }
+
+  private String toJson(Object payload) {
+    try {
+      return json.writeValueAsString(payload);
+    } catch (JsonProcessingException e) {
+      throw new IllegalArgumentException("Event payload cannot be serialized", e);
+    }
+  }
+}

@@ -1,6 +1,9 @@
 package org.snippetsearcher.snippets.snippet;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -13,14 +16,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.snippetsearcher.snippets.EventsProbe;
 import org.snippetsearcher.snippets.FakeLanguageRegistry;
 import org.snippetsearcher.snippets.language.LanguageClient;
 import org.snippetsearcher.snippets.language.RuleViolation;
-import org.snippetsearcher.snippets.permission.PermissionClient;
-import org.snippetsearcher.snippets.shared.DownstreamServiceException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -35,25 +38,23 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.transaction.annotation.Transactional;
 
 @SpringBootTest
-@Import(FakeLanguageRegistry.class)
+@Import({FakeLanguageRegistry.class, EventsProbe.class})
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Transactional
 class SnippetControllerTest {
 
   private static final String OWNER = "auth0|owner";
-  private static final String OTHER = "auth0|other";
   private static final String CODE = "println(\"hello\");";
 
   @Autowired private MockMvc mvc;
   @Autowired private ObjectMapper json;
-  @MockitoBean private PermissionClient permissions;
+  @Autowired private EventsProbe events;
   @MockitoBean private LanguageClient printScript;
 
   @BeforeEach
   void languageAcceptsEverything() {
     when(printScript.validate(anyString(), anyString())).thenReturn(List.of());
-    when(printScript.lint(anyString(), anyString(), anyString())).thenReturn(List.of());
   }
 
   @Test
@@ -62,7 +63,7 @@ class SnippetControllerTest {
   }
 
   @Test
-  void createsSnippetFromEditor() throws Exception {
+  void createsSnippetFromEditorWithLintPending() throws Exception {
     mvc.perform(
             post("/snippets")
                 .with(as(OWNER))
@@ -71,8 +72,22 @@ class SnippetControllerTest {
         .andExpect(status().isCreated())
         .andExpect(jsonPath("$.language").value("printscript"))
         .andExpect(jsonPath("$.ownerId").value(OWNER))
-        .andExpect(jsonPath("$.compliance").value("COMPLIANT"))
+        .andExpect(jsonPath("$.compliance").value("PENDING"))
         .andExpect(jsonPath("$.content").value(CODE));
+  }
+
+  @Test
+  void publishesSnippetSavedWithEverythingTheAnalysisNeeds() throws Exception {
+    UUID id = createSnippet("hello");
+
+    JsonNode saved = events.last(SnippetMessages.SNIPPET_SAVED);
+    assertThat(saved.get("snippetId").asText()).isEqualTo(id.toString());
+    assertThat(saved.get("ownerId").asText()).isEqualTo(OWNER);
+    assertThat(saved.get("language").asText()).isEqualTo("printscript");
+    assertThat(saved.get("version").asText()).isEqualTo("1.1");
+    assertThat(saved.get("content").asText()).isEqualTo(CODE);
+    assertThat(saved.get("lintRevision").asLong()).isEqualTo(1);
+    assertThat(saved.get("formatRevision").asLong()).isEqualTo(1);
   }
 
   @Test
@@ -102,6 +117,7 @@ class SnippetControllerTest {
         .andExpect(jsonPath("$.violations[0].rule").value("missing-semicolon"))
         .andExpect(jsonPath("$.violations[0].line").value(1))
         .andExpect(jsonPath("$.violations[0].column").value(17));
+    assertThat(events.published(SnippetMessages.SNIPPET_SAVED)).isEmpty();
   }
 
   @Test
@@ -115,30 +131,44 @@ class SnippetControllerTest {
   }
 
   @Test
-  void keepsLintPendingWhenLanguageServiceIsDown() throws Exception {
-    when(printScript.lint(anyString(), anyString(), anyString()))
-        .thenThrow(new DownstreamServiceException("down", null));
-
-    mvc.perform(
-            post("/snippets")
-                .with(as(OWNER))
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(createBody("hello", "printscript", "1.1", CODE)))
-        .andExpect(status().isCreated())
-        .andExpect(jsonPath("$.compliance").value("PENDING"));
-  }
-
-  @Test
-  void storesLintViolations() throws Exception {
-    when(printScript.lint(anyString(), anyString(), anyString()))
-        .thenReturn(List.of(new RuleViolation("camel-case", "Use camelCase", 2, 5)));
-
+  void storesLintViolationsFromTheResult() throws Exception {
     UUID id = createSnippet("hello");
+
+    events.receive(
+        SnippetMessages.LINT_RESULT,
+        Map.of(
+            "snippetId",
+            id,
+            "revision",
+            1,
+            "violations",
+            List.of(new RuleViolation("camel-case", "Use camelCase", 2, 5))));
 
     mvc.perform(get("/snippets/{id}", id).with(as(OWNER)))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.compliance").value("NOT_COMPLIANT"))
-        .andExpect(jsonPath("$.lintViolations[0].rule").value("camel-case"));
+        .andExpect(jsonPath("$.lintViolations[0].rule").value("camel-case"))
+        .andExpect(jsonPath("$.lintViolations[0].line").value(2));
+  }
+
+  @Test
+  void ignoresLintResultsForOutdatedContent() throws Exception {
+    UUID id = createSnippet("hello");
+    updateContent(id, "let a: number = 1;");
+
+    events.receive(
+        SnippetMessages.LINT_RESULT,
+        Map.of("snippetId", id, "revision", 1, "violations", List.of()));
+
+    mvc.perform(get("/snippets/{id}", id).with(as(OWNER)))
+        .andExpect(jsonPath("$.compliance").value("PENDING"));
+
+    events.receive(
+        SnippetMessages.LINT_RESULT,
+        Map.of("snippetId", id, "revision", 2, "violations", List.of()));
+
+    mvc.perform(get("/snippets/{id}", id).with(as(OWNER)))
+        .andExpect(jsonPath("$.compliance").value("COMPLIANT"));
   }
 
   @Test
@@ -155,11 +185,16 @@ class SnippetControllerTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.name").value("hello"))
         .andExpect(jsonPath("$.description").value("updated"))
-        .andExpect(jsonPath("$.content").value("let a = 1;"));
+        .andExpect(jsonPath("$.content").value("let a = 1;"))
+        .andExpect(jsonPath("$.compliance").value("PENDING"));
+
+    JsonNode saved = events.last(SnippetMessages.SNIPPET_SAVED);
+    assertThat(saved.get("content").asText()).isEqualTo("let a = 1;");
+    assertThat(saved.get("lintRevision").asLong()).isEqualTo(2);
   }
 
   @Test
-  void ownerUpdatesMetadataFromEditorKeepingContent() throws Exception {
+  void renamingNeitherValidatesNorAnalyzesAgain() throws Exception {
     UUID id = createSnippet("hello");
 
     mvc.perform(
@@ -170,17 +205,25 @@ class SnippetControllerTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.name").value("renamed"))
         .andExpect(jsonPath("$.content").value(CODE));
+
+    verify(printScript, times(1)).validate(anyString(), anyString());
+    assertThat(events.published(SnippetMessages.SNIPPET_SAVED)).hasSize(1);
+  }
+
+  private void updateContent(UUID id, String content) throws Exception {
+    mvc.perform(
+            put("/snippets/{id}", id)
+                .with(as(OWNER))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("content", content))))
+        .andExpect(status().isOk());
   }
 
   private UUID createSnippet(String name) throws Exception {
-    return createSnippetAs(OWNER, name);
-  }
-
-  private UUID createSnippetAs(String userId, String name) throws Exception {
     String body =
         mvc.perform(
                 post("/snippets")
-                    .with(as(userId))
+                    .with(as(OWNER))
                     .contentType(MediaType.APPLICATION_JSON)
                     .content(createBody(name, "printscript", "1.1", CODE)))
             .andExpect(status().isCreated())

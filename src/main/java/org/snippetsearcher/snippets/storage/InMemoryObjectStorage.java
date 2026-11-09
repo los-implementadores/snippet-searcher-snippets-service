@@ -8,11 +8,11 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 /**
- * Local-only storage used until the bucket adapter exists. Active when {@code storage.type} is
- * {@code in-memory} (the default). Content is lost on restart.
+ * Storage for tests. Active when {@code storage.type} is {@code in-memory}. Content is lost on
+ * restart.
  */
 @Component
-@ConditionalOnProperty(name = "storage.type", havingValue = "in-memory", matchIfMissing = true)
+@ConditionalOnProperty(name = "storage.type", havingValue = "in-memory")
 public class InMemoryObjectStorage implements ObjectStorage {
 
   private final Map<String, byte[]> objects = new ConcurrentHashMap<>();

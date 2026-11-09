@@ -2,7 +2,6 @@ package org.snippetsearcher.snippets.snippet;
 
 import java.util.Locale;
 import java.util.Set;
-import java.util.UUID;
 import org.springframework.data.jpa.domain.Specification;
 
 /** Query fragments for listing snippets. A null filter value matches everything. */
@@ -14,12 +13,8 @@ final class SnippetSpecifications {
     return (root, query, cb) -> cb.equal(root.get("ownerId"), userId);
   }
 
-  static Specification<Snippet> notOwnedBy(String userId) {
-    return (root, query, cb) -> cb.notEqual(root.get("ownerId"), userId);
-  }
-
-  static Specification<Snippet> idIn(Set<UUID> ids) {
-    return (root, query, cb) -> ids.isEmpty() ? cb.disjunction() : root.get("id").in(ids);
+  static Specification<Snippet> sharedWith(String userId) {
+    return (root, query, cb) -> cb.isMember(userId, root.<Set<String>>get("sharedWith"));
   }
 
   static Specification<Snippet> nameContains(String name) {

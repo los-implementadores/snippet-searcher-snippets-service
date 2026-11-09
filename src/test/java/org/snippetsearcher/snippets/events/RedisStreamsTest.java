@@ -1,0 +1,209 @@
+package org.snippetsearcher.snippets.events;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.snippetsearcher.snippets.FakeLanguageRegistry;
+import org.snippetsearcher.snippets.language.LanguageClient;
+import org.snippetsearcher.snippets.snippet.ComplianceStatus;
+import org.snippetsearcher.snippets.snippet.SnippetMessages;
+import org.snippetsearcher.snippets.snippet.SnippetMetadata;
+import org.snippetsearcher.snippets.snippet.SnippetRepository;
+import org.snippetsearcher.snippets.snippet.SnippetService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.Range;
+import org.springframework.data.redis.connection.stream.MapRecord;
+import org.springframework.data.redis.connection.stream.StreamRecords;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
+
+/** The outbox relay and the inbound consumer against a real Redis. Skipped without Docker. */
+@SpringBootTest(
+    properties = {
+      "spring.datasource.url=jdbc:h2:mem:redis-streams;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;"
+          + "DB_CLOSE_DELAY=-1",
+      "events.enabled=true",
+      "events.poll-interval-ms=100",
+      "events.retry-after=300ms",
+      "events.max-deliveries=2",
+      "events.consumer-name=test"
+    })
+@Import({FakeLanguageRegistry.class, RedisStreamsTest.FailingHandler.class})
+@ActiveProfiles("test")
+@Testcontainers(disabledWithoutDocker = true)
+class RedisStreamsTest {
+
+  private static final String OUT = "snippets.out";
+  private static final String IN = "snippets.in";
+  private static final String DEAD = "snippets.in.dead";
+  private static final Duration TIMEOUT = Duration.ofSeconds(10);
+
+  @Container
+  @ServiceConnection(name = "redis")
+  static final GenericContainer<?> REDIS =
+      new GenericContainer<>(DockerImageName.parse("redis:7-alpine")).withExposedPorts(6379);
+
+  @Autowired private SnippetService service;
+  @Autowired private SnippetRepository snippets;
+  @Autowired private StringRedisTemplate redis;
+  @Autowired private JdbcTemplate jdbc;
+  @MockitoBean private LanguageClient printScript;
+
+  @BeforeEach
+  void languageAcceptsEverything() {
+    when(printScript.validate(anyString(), anyString())).thenReturn(List.of());
+  }
+
+  @Test
+  void relaysEventsFromTheOutboxToTheOutboundStream() {
+    UUID id = createSnippet();
+
+    await()
+        .atMost(TIMEOUT)
+        .untilAsserted(
+            () ->
+                assertThat(entries(OUT))
+                    .anySatisfy(
+                        entry -> {
+                          assertThat(entry.get("type")).isEqualTo(SnippetMessages.SNIPPET_SAVED);
+                          assertThat(entry.get("payload")).contains(id.toString());
+                          assertThat(entry.get("id")).isNotBlank();
+                          assertThat(entry.get("correlationId")).isNotBlank();
+                        }));
+    await()
+        .atMost(TIMEOUT)
+        .untilAsserted(
+            () ->
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM outbox_message", Long.class))
+                    .isZero());
+  }
+
+  @Test
+  void appliesAndAcknowledgesInboundMessages() {
+    UUID id = createSnippet();
+
+    send(
+        SnippetMessages.LINT_RESULT,
+        "{\"snippetId\":\"" + id + "\",\"revision\":1,\"violations\":[]}");
+
+    await()
+        .atMost(TIMEOUT)
+        .untilAsserted(
+            () ->
+                assertThat(snippets.findById(id).orElseThrow().getCompliance())
+                    .isEqualTo(ComplianceStatus.COMPLIANT));
+    await().atMost(TIMEOUT).untilAsserted(() -> assertThat(pendingCount()).isZero());
+  }
+
+  @Test
+  void movesMessagesThatCanNeverBeProcessedToTheDeadLetterStream() {
+    String messageId = send("snippet-teleported", "{}");
+
+    await()
+        .atMost(TIMEOUT)
+        .untilAsserted(
+            () ->
+                assertThat(entries(DEAD))
+                    .anySatisfy(
+                        entry -> {
+                          assertThat(entry.get("id")).isEqualTo(messageId);
+                          assertThat(entry.get("error")).contains("No handler");
+                        }));
+    await().atMost(TIMEOUT).untilAsserted(() -> assertThat(pendingCount()).isZero());
+  }
+
+  @Test
+  void retriesFailedMessagesUntilMaxDeliveriesThenDeadLettersThem() {
+    String messageId = send(FailingHandler.TYPE, "{}");
+
+    await()
+        .atMost(TIMEOUT)
+        .untilAsserted(
+            () ->
+                assertThat(entries(DEAD))
+                    .anySatisfy(
+                        entry -> {
+                          assertThat(entry.get("id")).isEqualTo(messageId);
+                          assertThat(entry.get("error")).contains("Failed 2 times");
+                        }));
+    assertThat(FailingHandler.ATTEMPTS.get()).isEqualTo(2);
+  }
+
+  private UUID createSnippet() {
+    return service
+        .create(
+            "auth0|redis-" + UUID.randomUUID(),
+            new SnippetMetadata("hello", null, "printscript", "1.1"),
+            "println(1);")
+        .snippet()
+        .getId();
+  }
+
+  private String send(String type, String payload) {
+    String id = UUID.randomUUID().toString();
+    redis
+        .opsForStream()
+        .add(
+            StreamRecords.newRecord()
+                .in(IN)
+                .ofMap(Map.of("id", id, "type", type, "payload", payload)));
+    return id;
+  }
+
+  private List<Map<String, String>> entries(String stream) {
+    return redis.opsForStream().range(stream, Range.unbounded()).stream()
+        .map(MapRecord::getValue)
+        .map(RedisStreamsTest::asText)
+        .toList();
+  }
+
+  private static Map<String, String> asText(Map<Object, Object> fields) {
+    Map<String, String> text = new HashMap<>();
+    fields.forEach((name, value) -> text.put(name.toString(), value.toString()));
+    return text;
+  }
+
+  private long pendingCount() {
+    return redis.opsForStream().pending(IN, "snippets").getTotalPendingMessages();
+  }
+
+  /** A handler that always fails, to exercise retries. */
+  @TestConfiguration
+  static class FailingHandler {
+
+    static final String TYPE = "always-fails";
+    static final AtomicInteger ATTEMPTS = new AtomicInteger();
+
+    @Bean
+    MessageHandler<Object> alwaysFailingHandler() {
+      return MessageHandler.of(
+          TYPE,
+          Object.class,
+          payload -> {
+            ATTEMPTS.incrementAndGet();
+            throw new IllegalStateException("Simulated failure");
+          });
+    }
+  }
+}

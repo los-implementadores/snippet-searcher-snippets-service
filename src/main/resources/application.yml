@@ -23,15 +23,26 @@ spring:
           # OAuth provider (Auth0 tenant), e.g. https://<tenant>.auth0.com/
           issuer-uri: ${AUTH_ISSUER_URI}
           audiences: ${AUTH_AUDIENCE}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
 
 storage:
-  # in-memory until the bucket adapter exists; the adapter should activate on its own value
-  type: ${STORAGE_TYPE:in-memory}
+  # asset-service: the course's asset service. in-memory: tests only, content is lost on restart.
+  type: ${STORAGE_TYPE:asset-service}
   container: ${STORAGE_CONTAINER:snippets}
+  asset-service-url: ${ASSET_SERVICE_URL:http://localhost:8081}
 
-permissions:
-  url: ${PERMISSIONS_SERVICE_URL:http://localhost:8081}
+# The only streams this service knows. The event mediator routes everything else.
+events:
+  outbound-stream: ${EVENTS_OUTBOUND_STREAM:snippets.out}
+  inbound-stream: ${EVENTS_INBOUND_STREAM:snippets.in}
+  consumer-group: snippets
+  # One name per replica (in Swarm, each container has its own hostname)
+  consumer-name: ${HOSTNAME:snippets}
 
+# Only used to validate snippets before saving them. Lint and format go through events.
 languages:
   providers:
     printscript:

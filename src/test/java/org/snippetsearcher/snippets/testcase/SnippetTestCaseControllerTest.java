@@ -14,13 +14,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.snippetsearcher.snippets.EventsProbe;
 import org.snippetsearcher.snippets.FakeLanguageRegistry;
 import org.snippetsearcher.snippets.language.LanguageClient;
-import org.snippetsearcher.snippets.permission.Permission;
-import org.snippetsearcher.snippets.permission.PermissionClient;
+import org.snippetsearcher.snippets.snippet.SnippetMessages;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -33,7 +34,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.transaction.annotation.Transactional;
 
 @SpringBootTest
-@Import(FakeLanguageRegistry.class)
+@Import({FakeLanguageRegistry.class, EventsProbe.class})
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Transactional
@@ -44,7 +45,7 @@ class SnippetTestCaseControllerTest {
 
   @Autowired private MockMvc mvc;
   @Autowired private ObjectMapper json;
-  @MockitoBean private PermissionClient permissions;
+  @Autowired private EventsProbe events;
   @MockitoBean private LanguageClient printScript;
 
   private UUID snippetId;
@@ -52,7 +53,6 @@ class SnippetTestCaseControllerTest {
   @BeforeEach
   void createSnippet() throws Exception {
     when(printScript.validate(anyString(), anyString())).thenReturn(List.of());
-    when(printScript.lint(anyString(), anyString(), anyString())).thenReturn(List.of());
     String body =
         mvc.perform(
                 post("/snippets")
@@ -66,7 +66,8 @@ class SnippetTestCaseControllerTest {
             .getResponse()
             .getContentAsString();
     snippetId = UUID.fromString(json.readTree(body).get("id").asText());
-    when(permissions.hasPermission(snippetId, COLLABORATOR, Permission.READ)).thenReturn(true);
+    events.receive(
+        SnippetMessages.SHARE_ADDED, Map.of("snippetId", snippetId, "userId", COLLABORATOR));
   }
 
   @Test
