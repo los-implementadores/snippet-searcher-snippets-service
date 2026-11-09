@@ -1,11 +1,10 @@
 package org.snippetsearcher.snippets.snippet;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -19,14 +18,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.snippetsearcher.snippets.EventsProbe;
 import org.snippetsearcher.snippets.FakeLanguageRegistry;
 import org.snippetsearcher.snippets.language.LanguageClient;
-import org.snippetsearcher.snippets.permission.Permission;
-import org.snippetsearcher.snippets.permission.PermissionClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -39,7 +37,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.transaction.annotation.Transactional;
 
 @SpringBootTest
-@Import(FakeLanguageRegistry.class)
+@Import({FakeLanguageRegistry.class, EventsProbe.class})
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Transactional
@@ -51,13 +49,12 @@ class SnippetAccessControllerTest {
 
   @Autowired private MockMvc mvc;
   @Autowired private ObjectMapper json;
-  @MockitoBean private PermissionClient permissions;
+  @Autowired private EventsProbe events;
   @MockitoBean private LanguageClient printScript;
 
   @BeforeEach
   void languageAcceptsEverything() {
     when(printScript.validate(anyString(), anyString())).thenReturn(List.of());
-    when(printScript.lint(anyString(), anyString(), anyString())).thenReturn(List.of());
   }
 
   @Test
@@ -70,7 +67,7 @@ class SnippetAccessControllerTest {
   @Test
   void collaboratorCanReadButNotModify() throws Exception {
     UUID id = createSnippet("hello");
-    when(permissions.hasPermission(id, OTHER, Permission.READ)).thenReturn(true);
+    share(id, OTHER);
 
     mvc.perform(get("/snippets/{id}", id).with(as(OTHER))).andExpect(status().isOk());
     mvc.perform(
@@ -83,11 +80,25 @@ class SnippetAccessControllerTest {
   }
 
   @Test
+  void sharingTwiceOrWithTheOwnerChangesNothing() throws Exception {
+    UUID id = createSnippet("hello");
+
+    share(id, OTHER);
+    share(id, OTHER);
+    share(id, OWNER);
+
+    mvc.perform(get("/snippets").param("relation", "SHARED").with(as(OTHER)))
+        .andExpect(jsonPath("$.content", hasSize(1)));
+    mvc.perform(get("/snippets").param("relation", "SHARED").with(as(OWNER)))
+        .andExpect(jsonPath("$.content", hasSize(0)));
+  }
+
+  @Test
   void listsByRelationAndFilters() throws Exception {
     createSnippet("alpha");
     createSnippet("beta");
     UUID shared = createSnippetAs(OTHER, "gamma");
-    when(permissions.snippetsWith(OWNER, Permission.READ)).thenReturn(Set.of(shared));
+    share(shared, OWNER);
 
     mvc.perform(get("/snippets").with(as(OWNER)))
         .andExpect(status().isOk())
@@ -111,51 +122,42 @@ class SnippetAccessControllerTest {
   }
 
   @Test
-  void ownerSharesSnippet() throws Exception {
-    UUID id = createSnippet("hello");
-
-    mvc.perform(
-            post("/snippets/{id}/shares", id)
-                .with(as(OWNER))
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"userId\":\"" + OTHER + "\"}"))
-        .andExpect(status().isNoContent());
-
-    verify(permissions).grant(id, OTHER, Permission.READ);
-  }
-
-  @Test
-  void cannotShareWithOwner() throws Exception {
-    UUID id = createSnippet("hello");
-
-    mvc.perform(
-            post("/snippets/{id}/shares", id)
-                .with(as(OWNER))
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"userId\":\"" + OWNER + "\"}"))
-        .andExpect(status().isBadRequest());
-  }
-
-  @Test
-  void downloadsOriginalAndFormattedVersions() throws Exception {
+  void downloadsOriginalVersion() throws Exception {
     UUID id = createSnippet("hello world");
-    when(printScript.format(eq(CODE), eq("1.1"), eq(OWNER))).thenReturn("println(\"hello\");\n");
 
     mvc.perform(get("/snippets/{id}/download", id).with(as(OWNER)))
         .andExpect(status().isOk())
         .andExpect(header().string("Content-Disposition", containsString("hello_world.ps")))
         .andExpect(result -> assertBody(result.getResponse().getContentAsString(), CODE));
-    mvc.perform(get("/snippets/{id}/download", id).param("formatted", "true").with(as(OWNER)))
-        .andExpect(result -> assertBody(result.getResponse().getContentAsString(), CODE + "\n"));
   }
 
   @Test
-  void deletesSnippetAndRevokesPermissions() throws Exception {
+  void formattedVersionIsAvailableOnceTheFormatResultArrives() throws Exception {
+    UUID id = createSnippet("hello");
+
+    mvc.perform(get("/snippets/{id}/download", id).param("formatted", "true").with(as(OWNER)))
+        .andExpect(status().isConflict());
+
+    events.receive(
+        SnippetMessages.FORMAT_RESULT,
+        Map.of("snippetId", id, "revision", 1, "content", CODE + "\n"));
+
+    mvc.perform(get("/snippets/{id}/download", id).param("formatted", "true").with(as(OWNER)))
+        .andExpect(status().isOk())
+        .andExpect(result -> assertBody(result.getResponse().getContentAsString(), CODE + "\n"));
+    mvc.perform(get("/snippets/{id}/download", id).with(as(OWNER)))
+        .andExpect(result -> assertBody(result.getResponse().getContentAsString(), CODE));
+  }
+
+  @Test
+  void deletesSnippetAndPublishesIt() throws Exception {
     UUID id = createSnippet("hello");
 
     mvc.perform(delete("/snippets/{id}", id).with(as(OWNER))).andExpect(status().isNoContent());
 
-    verify(permissions).revokeAll(id);
+    JsonNode deleted = events.last(SnippetMessages.SNIPPET_DELETED);
+    assertThat(deleted.get("snippetId").asText()).isEqualTo(id.toString());
+    assertThat(deleted.get("ownerId").asText()).isEqualTo(OWNER);
     mvc.perform(get("/snippets/{id}", id).with(as(OWNER))).andExpect(status().isNotFound());
   }
 
@@ -165,6 +167,10 @@ class SnippetAccessControllerTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$[0].name").value("printscript"))
         .andExpect(jsonPath("$[0].versions", contains("1.0", "1.1")));
+  }
+
+  private void share(UUID snippetId, String userId) {
+    events.receive(SnippetMessages.SHARE_ADDED, Map.of("snippetId", snippetId, "userId", userId));
   }
 
   private UUID createSnippet(String name) throws Exception {

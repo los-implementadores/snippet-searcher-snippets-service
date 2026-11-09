@@ -1,3 +1,5 @@
+# This service with what it needs to run: its database, Redis and the course's asset service.
+# The language service and the event mediator are other repos.
 services:
   snippets-db:
     image: postgres:16-alpine
@@ -14,21 +16,52 @@ services:
       interval: 5s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis:/data
+    # Append-only file: the streams survive a restart
+    command: ["redis-server", "--appendonly", "yes"]
+
+  asset-service:
+    image: ghcr.io/austral-ingsis/snippet-asset-service:latest
+    depends_on:
+      - azurite
+    environment:
+      AZURE_HOST: http://azurite
+      NEW_RELIC_AGENT_ENABLED: "false"
+    ports:
+      - "8081:8080"
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite
+    volumes:
+      - azurite:/data
+
   snippets:
     build: .
     depends_on:
       snippets-db:
         condition: service_healthy
+      redis:
+        condition: service_started
+      asset-service:
+        condition: service_started
     environment:
       DB_URL: jdbc:postgresql://snippets-db:5432/snippets
       DB_USER: snippets
       DB_PASSWORD: snippets
       AUTH_ISSUER_URI: ${AUTH_ISSUER_URI}
       AUTH_AUDIENCE: ${AUTH_AUDIENCE}
-      PERMISSIONS_SERVICE_URL: ${PERMISSIONS_SERVICE_URL:-http://permissions:8080}
+      REDIS_HOST: redis
+      ASSET_SERVICE_URL: http://asset-service:8080
       PRINTSCRIPT_SERVICE_URL: ${PRINTSCRIPT_SERVICE_URL:-http://printscript:8080}
     ports:
       - "8080:8080"
 
 volumes:
   snippets-db:
+  redis:
+  azurite:

@@ -1,32 +1,27 @@
 package org.snippetsearcher.snippets.snippet;
 
 import java.util.UUID;
-import org.snippetsearcher.snippets.permission.Permission;
-import org.snippetsearcher.snippets.permission.PermissionClient;
 import org.snippetsearcher.snippets.shared.ForbiddenOperationException;
 import org.snippetsearcher.snippets.shared.ResourceNotFoundException;
 import org.springframework.stereotype.Component;
 
 /**
- * Loads a snippet only if the caller may access it. Owners have full access; everyone else needs a
- * grant from the permissions service. Snippets the caller cannot read are reported as not found so
- * their existence is not leaked.
+ * Loads a snippet only if the caller may access it. Owners have full access; users it was shared
+ * with can read it. Snippets the caller cannot read are reported as not found so their existence is
+ * not leaked.
  */
 @Component
 public class SnippetAccessGuard {
 
   private final SnippetRepository snippets;
-  private final PermissionClient permissions;
 
-  public SnippetAccessGuard(SnippetRepository snippets, PermissionClient permissions) {
+  public SnippetAccessGuard(SnippetRepository snippets) {
     this.snippets = snippets;
-    this.permissions = permissions;
   }
 
   public Snippet requireReadable(UUID snippetId, String userId) {
     Snippet snippet = snippets.findById(snippetId).orElseThrow(() -> notFound(snippetId));
-    if (!snippet.isOwnedBy(userId)
-        && !permissions.hasPermission(snippetId, userId, Permission.READ)) {
+    if (!snippet.canBeReadBy(userId)) {
       throw notFound(snippetId);
     }
     return snippet;

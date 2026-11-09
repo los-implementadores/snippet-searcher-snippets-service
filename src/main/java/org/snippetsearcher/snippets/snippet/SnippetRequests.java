@@ -56,6 +56,4 @@ public final class SnippetRequests {
       @Size(min = 1) String language,
       @Size(min = 1) String version,
       MultipartFile file) {}
-
-  public record Share(@NotBlank String userId) {}
 }

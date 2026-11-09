@@ -12,7 +12,9 @@ import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -21,7 +23,12 @@ import org.hibernate.type.SqlTypes;
 
 /**
  * Snippet metadata. The source code lives in the bucket under the snippet id (see {@code
- * SnippetContentStore}); collaborators live in the permissions service.
+ * SnippetContentStore}). The users it was shared with are a local copy of what the permissions
+ * service announces, so reading a snippet never needs another service.
+ *
+ * <p>Lint and format run asynchronously in the language service. Each request gets a new revision
+ * and each result echoes the revision it answers, so a result that arrives late for older content
+ * or older rules is discarded.
  */
 @Entity
 @Table(name = "snippet")
@@ -54,6 +61,23 @@ public class Snippet {
   @OrderColumn(name = "idx")
   private List<LintViolation> lintViolations = new ArrayList<>();
 
+  /** Revision of the last lint request; only its result is accepted. */
+  @Column(name = "lint_revision", nullable = false)
+  private long lintRevision;
+
+  /** Revision of the last format request; only its result is accepted. */
+  @Column(name = "format_revision", nullable = false)
+  private long formatRevision;
+
+  /** Revision of the stored formatted version, if any. */
+  @Column(name = "formatted_revision")
+  private Long formattedRevision;
+
+  @ElementCollection
+  @CollectionTable(name = "snippet_share", joinColumns = @JoinColumn(name = "snippet_id"))
+  @Column(name = "user_id")
+  private Set<String> sharedWith = new HashSet<>();
+
   @CreationTimestamp
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
@@ -77,15 +101,59 @@ public class Snippet {
     this.version = metadata.version();
   }
 
-  public void recordLint(List<LintViolation> violations) {
+  /** The content, language or version changed: previous lint and format results no longer apply. */
+  public void contentChanged() {
+    requestLint();
+    requestFormat();
+  }
+
+  /** Starts a new lint: compliance is pending until the result for the returned revision. */
+  public long requestLint() {
+    lintRevision++;
+    lintViolations.clear();
+    compliance = ComplianceStatus.PENDING;
+    return lintRevision;
+  }
+
+  /** Starts a new format: the formatted version is unavailable until the result arrives. */
+  public long requestFormat() {
+    formatRevision++;
+    return formatRevision;
+  }
+
+  /** Records a lint result. Returns false, and changes nothing, if it answers an older request. */
+  public boolean applyLint(long revision, List<LintViolation> violations) {
+    if (revision != lintRevision) {
+      return false;
+    }
     lintViolations.clear();
     lintViolations.addAll(violations);
     compliance = violations.isEmpty() ? ComplianceStatus.COMPLIANT : ComplianceStatus.NOT_COMPLIANT;
+    return true;
   }
 
-  public void markLintPending() {
-    lintViolations.clear();
-    compliance = ComplianceStatus.PENDING;
+  /**
+   * Records a format result. Returns false, and changes nothing, if it answers an older request.
+   */
+  public boolean applyFormat(long revision) {
+    if (revision != formatRevision) {
+      return false;
+    }
+    formattedRevision = revision;
+    return true;
+  }
+
+  public boolean hasFormattedVersion() {
+    return formattedRevision != null && formattedRevision == formatRevision;
+  }
+
+  /** Returns false if the user is the owner or already had access. */
+  public boolean shareWith(String userId) {
+    return !isOwnedBy(userId) && sharedWith.add(userId);
+  }
+
+  public boolean canBeReadBy(String userId) {
+    return isOwnedBy(userId) || sharedWith.contains(userId);
   }
 
   public boolean isOwnedBy(String userId) {
@@ -126,6 +194,14 @@ public class Snippet {
 
   public List<LintViolation> getLintViolations() {
     return List.copyOf(lintViolations);
+  }
+
+  public long getLintRevision() {
+    return lintRevision;
+  }
+
+  public long getFormatRevision() {
+    return formatRevision;
   }
 
   public Instant getCreatedAt() {

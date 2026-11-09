@@ -1,0 +1,145 @@
+package org.snippetsearcher.snippets.snippet;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.snippetsearcher.snippets.EventsProbe;
+import org.snippetsearcher.snippets.FakeLanguageRegistry;
+import org.snippetsearcher.snippets.events.UnprocessableMessageException;
+import org.snippetsearcher.snippets.language.LanguageClient;
+import org.snippetsearcher.snippets.storage.SnippetContentStore;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.annotation.Transactional;
+
+/** Messages that arrive on the inbound stream, delivered as the mediator would. */
+@SpringBootTest
+@Import({FakeLanguageRegistry.class, EventsProbe.class})
+@ActiveProfiles("test")
+@Transactional
+class SnippetMessagesTest {
+
+  private static final String ANA = "auth0|ana";
+  private static final String BETO = "auth0|beto";
+  private static final String CODE = "println(\"hello\");";
+
+  @Autowired private SnippetService service;
+  @Autowired private SnippetRepository snippets;
+  @Autowired private SnippetContentStore contents;
+  @Autowired private EventsProbe events;
+  @MockitoBean private LanguageClient printScript;
+
+  @BeforeEach
+  void languageAcceptsEverything() {
+    when(printScript.validate(anyString(), anyString())).thenReturn(List.of());
+  }
+
+  @Test
+  void lintRulesChangeRelintsEverySnippetOfThatOwner() {
+    UUID first = create(ANA);
+    UUID second = create(ANA);
+    create(BETO);
+    events.receive(
+        SnippetMessages.LINT_RESULT,
+        Map.of("snippetId", first, "revision", 1, "violations", List.of()));
+
+    events.receive(SnippetMessages.RELINT_OWNER, Map.of("ownerId", ANA, "language", "PrintScript"));
+
+    List<EventsProbe.Published> requests = events.published(SnippetMessages.SNIPPET_NEEDS_LINT);
+    assertThat(requests)
+        .extracting(request -> request.payload().get("snippetId").asText())
+        .containsExactlyInAnyOrder(first.toString(), second.toString());
+    JsonNode request = requests.get(0).payload();
+    assertThat(request.get("revision").asLong()).isEqualTo(2);
+    assertThat(request.get("content").asText()).isEqualTo(CODE);
+    assertThat(snippets.findById(first).orElseThrow().getCompliance())
+        .isEqualTo(ComplianceStatus.PENDING);
+  }
+
+  @Test
+  void formatRulesChangeReformatsEverySnippetOfThatOwner() {
+    UUID id = create(ANA);
+
+    events.receive(
+        SnippetMessages.REFORMAT_OWNER, Map.of("ownerId", ANA, "language", "printscript"));
+
+    JsonNode request = events.last(SnippetMessages.SNIPPET_NEEDS_FORMAT);
+    assertThat(request.get("snippetId").asText()).isEqualTo(id.toString());
+    assertThat(request.get("revision").asLong()).isEqualTo(2);
+  }
+
+  @Test
+  void newParserVersionRelintsEverySnippetOfTheLanguage() {
+    create(ANA);
+    create(BETO);
+
+    events.receive(
+        SnippetMessages.REVALIDATE_LANGUAGE, Map.of("language", "printscript", "version", "1.2"));
+
+    assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT)).hasSize(2);
+  }
+
+  @Test
+  void skipsSnippetsWhoseContentIsMissing() {
+    UUID broken = create(ANA);
+    UUID healthy = create(ANA);
+    contents.delete(broken);
+
+    events.receive(SnippetMessages.RELINT_OWNER, Map.of("ownerId", ANA, "language", "printscript"));
+
+    assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT))
+        .extracting(request -> request.payload().get("snippetId").asText())
+        .containsExactly(healthy.toString());
+  }
+
+  @Test
+  void processesEachMessageOnce() {
+    UUID id = create(ANA);
+    Map<String, Object> rulesChanged = Map.of("ownerId", ANA, "language", "printscript");
+
+    events.receive("message-1", SnippetMessages.RELINT_OWNER, rulesChanged);
+    events.receive("message-1", SnippetMessages.RELINT_OWNER, rulesChanged);
+
+    assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT)).hasSize(1);
+    assertThat(snippets.findById(id).orElseThrow().getLintRevision()).isEqualTo(2);
+  }
+
+  @Test
+  void ignoresResultsForDeletedSnippets() {
+    Map<String, Object> result =
+        Map.of("snippetId", UUID.randomUUID(), "revision", 1, "violations", List.of());
+
+    assertThatCode(() -> events.receive(SnippetMessages.LINT_RESULT, result))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
+  void rejectsUnknownTypesAndInvalidPayloads() {
+    assertThatThrownBy(() -> events.receive("snippet-teleported", Map.of()))
+        .isInstanceOf(UnprocessableMessageException.class);
+    assertThatThrownBy(() -> events.receive(SnippetMessages.SHARE_ADDED, Map.of("userId", BETO)))
+        .isInstanceOf(UnprocessableMessageException.class)
+        .hasMessageContaining("snippetId");
+    assertThatThrownBy(() -> events.receive(SnippetMessages.SHARE_ADDED, "not json"))
+        .isInstanceOf(UnprocessableMessageException.class);
+  }
+
+  private UUID create(String owner) {
+    return service
+        .create(owner, new SnippetMetadata("hello", null, "printscript", "1.1"), CODE)
+        .snippet()
+        .getId();
+  }
+}

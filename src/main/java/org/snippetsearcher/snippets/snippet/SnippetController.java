@@ -102,15 +102,6 @@ public class SnippetController {
     service.delete(user.getSubject(), id);
   }
 
-  @PostMapping("/{id}/shares")
-  @ResponseStatus(HttpStatus.NO_CONTENT)
-  public void share(
-      @AuthenticationPrincipal Jwt user,
-      @PathVariable UUID id,
-      @Valid @RequestBody SnippetRequests.Share request) {
-    service.share(user.getSubject(), id, request.userId());
-  }
-
   @GetMapping("/{id}/download")
   public ResponseEntity<String> download(
       @AuthenticationPrincipal Jwt user,

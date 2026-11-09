@@ -30,6 +30,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
   }
 
+  @ExceptionHandler(ConflictException.class)
+  ProblemDetail handleConflict(ConflictException e) {
+    return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+  }
+
   /** The body lists every broken rule with its line and column. */
   @ExceptionHandler(InvalidSnippetException.class)
   ProblemDetail handleInvalidSnippet(InvalidSnippetException e) {

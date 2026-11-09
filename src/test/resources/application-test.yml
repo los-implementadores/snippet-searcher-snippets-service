@@ -10,8 +10,12 @@ spring:
           issuer-uri: https://issuer.test/
           audiences: snippets-test
 
-permissions:
-  url: http://permissions.test
+storage:
+  type: in-memory
+
+# Tests check the outbox and call the dispatcher directly; RedisStreamsTest turns this on.
+events:
+  enabled: false
 
 languages:
   providers:

@@ -11,7 +11,7 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.stereotype.Component;
 
 /**
- * Forwards the caller's JWT to downstream services (permissions, language) so they can authorize
+ * Forwards the caller's JWT to the language service when validating a snippet, so it can authorize
  * the request as the same user.
  */
 @Component

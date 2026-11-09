@@ -3,16 +3,12 @@ package org.snippetsearcher.snippets.snippet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.snippetsearcher.snippets.events.EventPublisher;
 import org.snippetsearcher.snippets.language.InvalidSnippetException;
-import org.snippetsearcher.snippets.language.LanguageClient;
 import org.snippetsearcher.snippets.language.LanguageRegistry;
 import org.snippetsearcher.snippets.language.RuleViolation;
-import org.snippetsearcher.snippets.permission.Permission;
-import org.snippetsearcher.snippets.permission.PermissionClient;
 import org.snippetsearcher.snippets.shared.BadRequestException;
-import org.snippetsearcher.snippets.shared.DownstreamServiceException;
+import org.snippetsearcher.snippets.shared.ConflictException;
 import org.snippetsearcher.snippets.storage.SnippetContentStore;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -21,12 +17,16 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Snippet lifecycle: create, read, update, delete, share and download. */
+/**
+ * Snippet lifecycle: create, read, update, delete and download.
+ *
+ * <p>Validation is the only call to the language service the user waits for: an invalid snippet is
+ * never saved. Lint and format happen afterwards, through events.
+ */
 @Service
 @Transactional
 public class SnippetService {
 
-  private static final Logger LOGGER = LoggerFactory.getLogger(SnippetService.class);
   private static final Set<String> SORTABLE_FIELDS =
       Set.of("name", "language", "version", "compliance", "createdAt", "updatedAt");
 
@@ -34,37 +34,45 @@ public class SnippetService {
   private final SnippetAccessGuard guard;
   private final SnippetContentStore contents;
   private final LanguageRegistry languages;
-  private final PermissionClient permissions;
+  private final EventPublisher events;
 
   public SnippetService(
       SnippetRepository snippets,
       SnippetAccessGuard guard,
       SnippetContentStore contents,
       LanguageRegistry languages,
-      PermissionClient permissions) {
+      EventPublisher events) {
     this.snippets = snippets;
     this.guard = guard;
     this.contents = contents;
     this.languages = languages;
-    this.permissions = permissions;
+    this.events = events;
   }
 
   public SnippetDetails create(String userId, SnippetMetadata metadata, String content) {
-    SnippetMetadata supported = requireValid(metadata, content);
-    Snippet snippet = new Snippet(UUID.randomUUID(), userId, supported);
-    lint(snippet, content);
+    Snippet snippet = new Snippet(UUID.randomUUID(), userId, requireValid(metadata, content));
+    snippet.contentChanged();
     Snippet saved = snippets.save(snippet);
     contents.save(saved.getId(), content);
+    events.publish(SnippetMessages.SNIPPET_SAVED, SnippetMessages.SnippetSaved.of(saved, content));
     return new SnippetDetails(saved, content);
   }
 
   public SnippetDetails update(String userId, UUID snippetId, SnippetChanges changes) {
     Snippet snippet = guard.requireOwned(snippetId, userId);
+    SnippetMetadata metadata = snippet.metadata().apply(changes);
     String content = changes.content() == null ? contents.load(snippetId) : changes.content();
-    snippet.describe(requireValid(snippet.metadata().apply(changes), content));
-    lint(snippet, content);
+    if (!changes.affectsAnalysis()) {
+      snippet.describe(metadata);
+      return new SnippetDetails(snippets.save(snippet), content);
+    }
+    snippet.describe(requireValid(metadata, content));
+    snippet.contentChanged();
     Snippet saved = snippets.save(snippet);
-    contents.save(snippetId, content);
+    if (changes.content() != null) {
+      contents.save(snippetId, content);
+    }
+    events.publish(SnippetMessages.SNIPPET_SAVED, SnippetMessages.SnippetSaved.of(saved, content));
     return new SnippetDetails(saved, content);
   }
 
@@ -88,28 +96,29 @@ public class SnippetService {
 
   public void delete(String userId, UUID snippetId) {
     Snippet snippet = guard.requireOwned(snippetId, userId);
-    permissions.revokeAll(snippetId);
     snippets.delete(snippet);
     contents.delete(snippetId);
+    events.publish(
+        SnippetMessages.SNIPPET_DELETED,
+        new SnippetMessages.SnippetDeleted(snippetId, snippet.getOwnerId()));
   }
 
-  public void share(String userId, UUID snippetId, String collaboratorId) {
-    Snippet snippet = guard.requireOwned(snippetId, userId);
-    if (snippet.isOwnedBy(collaboratorId)) {
-      throw new BadRequestException("A snippet cannot be shared with its owner");
-    }
-    permissions.grant(snippetId, collaboratorId, Permission.READ);
-  }
-
+  /**
+   * The formatted version is produced asynchronously after every change of content or format rules.
+   *
+   * @throws ConflictException if it is not ready yet
+   */
   @Transactional(readOnly = true)
   public SnippetFile download(String userId, UUID snippetId, boolean formatted) {
     Snippet snippet = guard.requireReadable(snippetId, userId);
-    String content = contents.load(snippetId);
-    if (formatted) {
-      content =
-          languages
-              .clientFor(snippet.getLanguage())
-              .format(content, snippet.getVersion(), snippet.getOwnerId());
+    String content;
+    if (!formatted) {
+      content = contents.load(snippetId);
+    } else if (snippet.hasFormattedVersion()) {
+      content = contents.loadFormatted(snippetId);
+    } else {
+      throw new ConflictException(
+          "The formatted version of snippet " + snippetId + " is not ready yet");
     }
     String extension = languages.extensionOf(snippet.getLanguage());
     return new SnippetFile(fileName(snippet.getName(), extension), content);
@@ -126,29 +135,14 @@ public class SnippetService {
     return metadata.withLanguage(language);
   }
 
-  /** Lint findings never block a save; if the language service is down the result stays pending. */
-  private void lint(Snippet snippet, String content) {
-    LanguageClient client = languages.clientFor(snippet.getLanguage());
-    try {
-      snippet.recordLint(
-          client.lint(content, snippet.getVersion(), snippet.getOwnerId()).stream()
-              .map(LintViolation::from)
-              .toList());
-    } catch (DownstreamServiceException e) {
-      LOGGER.warn("Lint of snippet {} left pending: {}", snippet.getId(), e.getMessage());
-      snippet.markLintPending();
-    }
-  }
-
-  private Specification<Snippet> visibleTo(String userId, SnippetRelation relation) {
+  private static Specification<Snippet> visibleTo(String userId, SnippetRelation relation) {
     Specification<Snippet> owned = SnippetSpecifications.ownedBy(userId);
-    if (relation == SnippetRelation.OWNED) {
-      return owned;
-    }
-    Specification<Snippet> shared =
-        SnippetSpecifications.idIn(permissions.snippetsWith(userId, Permission.READ))
-            .and(SnippetSpecifications.notOwnedBy(userId));
-    return relation == SnippetRelation.SHARED ? shared : owned.or(shared);
+    Specification<Snippet> shared = SnippetSpecifications.sharedWith(userId);
+    return switch (relation) {
+      case OWNED -> owned;
+      case SHARED -> shared;
+      case ALL -> owned.or(shared);
+    };
   }
 
   private static void requireSortable(Sort sort) {
