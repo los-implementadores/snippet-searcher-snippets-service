@@ -15,8 +15,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -26,8 +24,8 @@ import org.snippetsearcher.snippets.EventsProbe;
 import org.snippetsearcher.snippets.FakeLanguageRegistry;
 import org.snippetsearcher.snippets.language.LanguageClient;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
@@ -35,6 +33,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest
 @Import({FakeLanguageRegistry.class, EventsProbe.class})
@@ -156,8 +156,8 @@ class SnippetAccessControllerTest {
     mvc.perform(delete("/snippets/{id}", id).with(as(OWNER))).andExpect(status().isNoContent());
 
     JsonNode deleted = events.last(SnippetMessages.SNIPPET_DELETED);
-    assertThat(deleted.get("snippetId").asText()).isEqualTo(id.toString());
-    assertThat(deleted.get("ownerId").asText()).isEqualTo(OWNER);
+    assertThat(deleted.get("snippetId").asString()).isEqualTo(id.toString());
+    assertThat(deleted.get("ownerId").asString()).isEqualTo(OWNER);
     mvc.perform(get("/snippets/{id}", id).with(as(OWNER))).andExpect(status().isNotFound());
   }
 
@@ -189,7 +189,7 @@ class SnippetAccessControllerTest {
             .getResponse()
             .getContentAsString();
     JsonNode created = json.readTree(body);
-    return UUID.fromString(created.get("id").asText());
+    return UUID.fromString(created.get("id").asString());
   }
 
   private String createBody(String name, String language, String version, String content)
