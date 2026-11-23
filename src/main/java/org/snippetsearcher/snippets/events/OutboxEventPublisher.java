@@ -1,7 +1,5 @@
 package org.snippetsearcher.snippets.events;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.UUID;
@@ -9,6 +7,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Transactional outbox: the event is stored in the same transaction as the change that caused it,
@@ -42,7 +42,7 @@ public class OutboxEventPublisher implements EventPublisher {
   private String toJson(Object payload) {
     try {
       return json.writeValueAsString(payload);
-    } catch (JsonProcessingException e) {
+    } catch (JacksonException e) {
       throw new IllegalArgumentException("Event payload cannot be serialized", e);
     }
   }

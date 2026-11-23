@@ -1,14 +1,14 @@
 package org.snippetsearcher.snippets;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.UUID;
 import org.snippetsearcher.snippets.events.EventMessage;
 import org.snippetsearcher.snippets.events.MessageDispatcher;
 import org.springframework.boot.test.context.TestComponent;
 import org.springframework.jdbc.core.JdbcTemplate;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Stands in for Redis in tests: reads what the service published to its outbox and delivers
@@ -56,7 +56,7 @@ public class EventsProbe {
   private JsonNode read(String payload) {
     try {
       return json.readTree(payload);
-    } catch (JsonProcessingException e) {
+    } catch (JacksonException e) {
       throw new IllegalStateException(e);
     }
   }
@@ -64,7 +64,7 @@ public class EventsProbe {
   private String write(Object payload) {
     try {
       return payload instanceof String text ? text : json.writeValueAsString(payload);
-    } catch (JsonProcessingException e) {
+    } catch (JacksonException e) {
       throw new IllegalStateException(e);
     }
   }
