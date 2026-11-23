@@ -156,8 +156,8 @@ class SnippetAccessControllerTest {
     mvc.perform(delete("/snippets/{id}", id).with(as(OWNER))).andExpect(status().isNoContent());
 
     JsonNode deleted = events.last(SnippetMessages.SNIPPET_DELETED);
-    assertThat(deleted.get("snippetId").asText()).isEqualTo(id.toString());
-    assertThat(deleted.get("ownerId").asText()).isEqualTo(OWNER);
+    assertThat(deleted.get("snippetId").asString()).isEqualTo(id.toString());
+    assertThat(deleted.get("ownerId").asString()).isEqualTo(OWNER);
     mvc.perform(get("/snippets/{id}", id).with(as(OWNER))).andExpect(status().isNotFound());
   }
 
@@ -189,7 +189,7 @@ class SnippetAccessControllerTest {
             .getResponse()
             .getContentAsString();
     JsonNode created = json.readTree(body);
-    return UUID.fromString(created.get("id").asText());
+    return UUID.fromString(created.get("id").asString());
   }
 
   private String createBody(String name, String language, String version, String content)

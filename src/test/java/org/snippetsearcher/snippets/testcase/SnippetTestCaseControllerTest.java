@@ -65,7 +65,7 @@ class SnippetTestCaseControllerTest {
             .andReturn()
             .getResponse()
             .getContentAsString();
-    snippetId = UUID.fromString(json.readTree(body).get("id").asText());
+    snippetId = UUID.fromString(json.readTree(body).get("id").asString());
     events.receive(
         SnippetMessages.SHARE_ADDED, Map.of("snippetId", snippetId, "userId", COLLABORATOR));
   }
@@ -147,7 +147,7 @@ class SnippetTestCaseControllerTest {
             .andReturn()
             .getResponse()
             .getContentAsString();
-    return UUID.fromString(json.readTree(response).get("id").asText());
+    return UUID.fromString(json.readTree(response).get("id").asString());
   }
 
   private String body(String name, List<String> inputs, List<String> outputs) throws Exception {

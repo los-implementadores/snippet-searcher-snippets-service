@@ -81,11 +81,11 @@ class SnippetControllerTest {
     UUID id = createSnippet("hello");
 
     JsonNode saved = events.last(SnippetMessages.SNIPPET_SAVED);
-    assertThat(saved.get("snippetId").asText()).isEqualTo(id.toString());
-    assertThat(saved.get("ownerId").asText()).isEqualTo(OWNER);
-    assertThat(saved.get("language").asText()).isEqualTo("printscript");
-    assertThat(saved.get("version").asText()).isEqualTo("1.1");
-    assertThat(saved.get("content").asText()).isEqualTo(CODE);
+    assertThat(saved.get("snippetId").asString()).isEqualTo(id.toString());
+    assertThat(saved.get("ownerId").asString()).isEqualTo(OWNER);
+    assertThat(saved.get("language").asString()).isEqualTo("printscript");
+    assertThat(saved.get("version").asString()).isEqualTo("1.1");
+    assertThat(saved.get("content").asString()).isEqualTo(CODE);
     assertThat(saved.get("lintRevision").asLong()).isEqualTo(1);
     assertThat(saved.get("formatRevision").asLong()).isEqualTo(1);
   }
@@ -113,7 +113,7 @@ class SnippetControllerTest {
                 .with(as(OWNER))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(createBody("broken", "printscript", "1.1", "println(1)")))
-        .andExpect(status().isUnprocessableEntity())
+        .andExpect(status().isUnprocessableContent())
         .andExpect(jsonPath("$.violations[0].rule").value("missing-semicolon"))
         .andExpect(jsonPath("$.violations[0].line").value(1))
         .andExpect(jsonPath("$.violations[0].column").value(17));
@@ -189,7 +189,7 @@ class SnippetControllerTest {
         .andExpect(jsonPath("$.compliance").value("PENDING"));
 
     JsonNode saved = events.last(SnippetMessages.SNIPPET_SAVED);
-    assertThat(saved.get("content").asText()).isEqualTo("let a = 1;");
+    assertThat(saved.get("content").asString()).isEqualTo("let a = 1;");
     assertThat(saved.get("lintRevision").asLong()).isEqualTo(2);
   }
 
@@ -231,7 +231,7 @@ class SnippetControllerTest {
             .getResponse()
             .getContentAsString();
     JsonNode created = json.readTree(body);
-    return UUID.fromString(created.get("id").asText());
+    return UUID.fromString(created.get("id").asString());
   }
 
   private String createBody(String name, String language, String version, String content)
