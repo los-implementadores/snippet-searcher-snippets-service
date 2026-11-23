@@ -139,7 +139,7 @@ class SnippetAccessControllerTest {
         .andExpect(status().isConflict());
 
     events.receive(
-        SnippetMessages.FORMAT_RESULT,
+        SnippetMessages.FORMAT_FINISHED,
         Map.of("snippetId", id, "revision", 1, "content", CODE + "\n"));
 
     mvc.perform(get("/snippets/{id}/download", id).param("formatted", "true").with(as(OWNER)))
@@ -170,7 +170,8 @@ class SnippetAccessControllerTest {
   }
 
   private void share(UUID snippetId, String userId) {
-    events.receive(SnippetMessages.SHARE_ADDED, Map.of("snippetId", snippetId, "userId", userId));
+    events.receive(
+        SnippetMessages.ACCESS_GRANTED, Map.of("snippetId", snippetId, "userId", userId));
   }
 
   private UUID createSnippet(String name) throws Exception {

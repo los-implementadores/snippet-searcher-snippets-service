@@ -1,8 +1,9 @@
 # Snippet Searcher - Snippets service
 
 Snippets service for Snippet Searcher. It owns snippet metadata, source code (stored in a bucket)
-and test cases. It doesn't know any other service of the platform: everything that isn't the user
-waiting for an answer goes through two Redis Streams, and the event mediator routes them (see
+and test cases. Everything that isn't the user waiting for an answer goes through Redis Streams:
+it publishes what happens to its snippets to `snippets.out`, and reads the streams where the
+services it reacts to publish what happens to them, with its own consumer group (see
 [snippet-searcher-infra](https://github.com/los-implementadores/snippet-searcher-infra)).
 
 | Talks to | How | What for | Port in this repo |
@@ -10,15 +11,15 @@ waiting for an answer goes through two Redis Streams, and the event mediator rou
 | Auth0 | JWT validation | Authenticates users | Spring resource server |
 | Language service (one per language) | HTTP, synchronous | Validate a snippet before saving it | `language.LanguageClient` |
 | Bucket (the course's asset service) | HTTP, synchronous | Store the source code | `storage.ObjectStorage` |
-| Its streams `snippets.out` / `snippets.in` | Redis Streams | Lint, format, sharing, rule changes | `events.EventPublisher`, `events.MessageHandler` |
+| Redis Streams: publishes to `snippets.out`, reads `printscript.out` and `permissions.out` | Redis Streams | Lint, format, sharing, rule changes | `events.EventPublisher`, `events.MessageHandler` |
 
 ```
             Web UI --(Bearer JWT from Auth0)--> snippets
                                                    |-- Postgres (metadata, lint results, shares, tests, outbox)
                                                    |-- Blob Storage: asset service (source code)
                                                    |-- Language Service: POST /validate (only call the user waits for)
-                                                   |-- publishes to  snippets.out --.
-                                                   `-- consumes from snippets.in  <--'-- event mediator
+                                                   |-- publishes to  snippets.out     --> read by printscript, permissions
+                                                   `-- consumes from printscript.out, permissions.out (group "snippets")
 ```
 
 ## Stack
@@ -49,7 +50,9 @@ AUTH_ISSUER_URI=https://<tenant>.auth0.com/ AUTH_AUDIENCE=<api-audience> ./gradl
 | `AUTH_AUDIENCE` | required |
 | `DB_URL` / `DB_USER` / `DB_PASSWORD` | `jdbc:postgresql://localhost:5432/snippets`, `snippets`, `snippets` |
 | `REDIS_HOST` / `REDIS_PORT` | `localhost`, `6379` |
-| `EVENTS_OUTBOUND_STREAM` / `EVENTS_INBOUND_STREAM` | `snippets.out`, `snippets.in` |
+| `EVENTS_OUTBOUND_STREAM` | `snippets.out` |
+| `EVENTS_INBOUND_STREAMS` | `printscript.out,permissions.out` (one per language service, plus permissions) |
+| `EVENTS_DEAD_LETTER_STREAM` | `snippets.dead` |
 | `STORAGE_TYPE` | `asset-service` (`in-memory` only for tests) |
 | `ASSET_SERVICE_URL` | `http://localhost:8081` |
 | `STORAGE_CONTAINER` | `snippets` |
@@ -123,8 +126,10 @@ languages:
 ## Events contract (asynchronous)
 
 Every stream entry has four fields: `id` (unique per message; a message sent again keeps its id),
-`type`, `correlationId` and `payload` (JSON). This service doesn't know who consumes what it
-publishes nor who produces what it consumes: the event mediator translates between services.
+`type`, `correlationId` and `payload` (JSON). Each service publishes to its own `<service>.out`
+stream, naming what happened to it in its own vocabulary. Every service that reacts to those
+events reads that stream with its own consumer group: each group gets every message, and inside a
+group each message goes to one replica. This service doesn't know who reads what it publishes.
 
 ### Published to `snippets.out`
 
@@ -137,38 +142,43 @@ publishes nor who produces what it consumes: the event mediator translates betwe
 
 Events are written to an outbox table in the same transaction as the change and relayed to Redis
 afterwards: saving never depends on Redis, and an event is published at least once. Consumers must
-deduplicate by `id`.
+deduplicate by `id`. A language service reads every event but only acts on the ones whose
+`language` is its own.
 
-### Consumed from `snippets.in`
+### Consumed from `printscript.out` and `permissions.out`
 
-| Type | Effect | Payload |
-|------|--------|---------|
-| `lint-result` | Stores compliance and violations | `{snippetId, revision, violations: [{rule, message, line, column}]}` |
-| `format-result` | Stores the formatted version in the bucket | `{snippetId, revision, content}` |
-| `share-added` | The user can read the snippet and its tests | `{snippetId, userId}` |
-| `relint-owner` | Publishes `snippet-needs-lint` for each of the owner's snippets in that language | `{ownerId, language}` |
-| `reformat-owner` | Publishes `snippet-needs-format` for each of the owner's snippets in that language | `{ownerId, language}` |
-| `revalidate-language` | Publishes `snippet-needs-lint` for every snippet of the language | `{language, version}` |
+| Type | Published by | Effect | Payload |
+|------|--------------|--------|---------|
+| `lint-finished` | A language service | Stores compliance and violations | `{snippetId, revision, violations: [{rule, message, line, column}]}` |
+| `format-finished` | A language service | Stores the formatted version in the bucket | `{snippetId, revision, content}` |
+| `lint-rules-changed` | A language service | Publishes `snippet-needs-lint` for each of the owner's snippets in that language | `{ownerId, language}` |
+| `format-rules-changed` | A language service | Publishes `snippet-needs-format` for each of the owner's snippets in that language | `{ownerId, language}` |
+| `parser-released` | A language service | Publishes `snippet-needs-lint` for every snippet of the language | `{language, version}` |
+| `access-granted` | permissions | The user can read the snippet and its tests | `{snippetId, userId}` |
+
+Any other type on those streams is acknowledged and ignored: they belong to other services, which
+publish events this one doesn't react to.
 
 Results must echo the `revision` they answer (`lintRevision` or `formatRevision` from
 `snippet-saved`, or `revision` from a `snippet-needs-*`). A result for an older revision is
 discarded, so a late answer for old content or old rules never overwrites a newer one.
 
-Example of a full flow, with the mediator in between:
+Example of a full flow:
 
 ```
-snippets.out    snippet-saved {snippetId: s1, lintRevision: 1, formatRevision: 1, content: ...}
-  mediator  ->  printscript.in  lint + format
-printscript.out lint-finished ...
-  mediator  ->  snippets.in     lint-result {snippetId: s1, revision: 1, violations: []}   => COMPLIANT
+snippets.out     snippet-saved {snippetId: s1, language: printscript, lintRevision: 1, formatRevision: 1, content: ...}
+  printscript (group "printscript") lints and formats it
+printscript.out  lint-finished {snippetId: s1, revision: 1, violations: []}
+  snippets (group "snippets")                                                        => COMPLIANT
 ```
 
 ### Failures
 
 - Each message is acknowledged only after it was handled. One that fails stays pending and is
   retried after `events.retry-after` (30 s); after `events.max-deliveries` (5) attempts it is copied
-  to `snippets.in.dead` with an `error` field and acknowledged, so it never blocks the rest.
-- A message with an unknown type or an invalid payload goes to `snippets.in.dead` right away.
+  to `snippets.dead` with `error` and `sourceStream` fields and acknowledged, so it never blocks
+  the rest.
+- A message with an invalid payload goes to `snippets.dead` right away.
 - Each message id is processed once (`processed_message` table).
 - When rules change, a snippet whose content is missing from the bucket is skipped and the rest
   are processed (US #12, #15). If the bucket is down, the whole message is retried later.

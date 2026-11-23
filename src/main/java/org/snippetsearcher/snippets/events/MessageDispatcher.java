@@ -20,7 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Routes an inbound message to the handler of its type, at most once per message id. The id is
- * recorded in the same transaction as the handler's changes, so a redelivered message (the mediator
+ * recorded in the same transaction as the handler's changes, so a redelivered message (the producer
  * or this service crashed before acknowledging it) is skipped.
  */
 @Component
@@ -44,14 +44,17 @@ public class MessageDispatcher {
   }
 
   /**
-   * @throws UnprocessableMessageException if no handler knows the type or the payload is invalid
+   * Handles the message, or ignores it if no handler knows its type: the inbound streams belong to
+   * other services, which publish events this service doesn't react to.
+   *
+   * @throws UnprocessableMessageException if the payload is invalid
    */
   @Transactional
   public void dispatch(EventMessage message) {
     MessageHandler<?> handler = handlers.get(message.type());
     if (handler == null) {
-      throw new UnprocessableMessageException(
-          "No handler for message type '" + message.type() + "'");
+      LOGGER.debug("Ignoring message {} ({}): no handler", message.id(), message.type());
+      return;
     }
     if (alreadyProcessed(message.id())) {
       LOGGER.info("Skipping message {} ({}): already processed", message.id(), message.type());

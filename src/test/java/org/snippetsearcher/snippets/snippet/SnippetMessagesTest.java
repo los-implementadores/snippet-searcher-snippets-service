@@ -24,7 +24,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Messages that arrive on the inbound stream, delivered as the mediator would. */
+/** Messages that other services publish, delivered as the inbound consumer would. */
 @SpringBootTest
 @Import({FakeLanguageRegistry.class, EventsProbe.class})
 @ActiveProfiles("test")
@@ -52,10 +52,11 @@ class SnippetMessagesTest {
     UUID second = create(ANA);
     create(BETO);
     events.receive(
-        SnippetMessages.LINT_RESULT,
+        SnippetMessages.LINT_FINISHED,
         Map.of("snippetId", first, "revision", 1, "violations", List.of()));
 
-    events.receive(SnippetMessages.RELINT_OWNER, Map.of("ownerId", ANA, "language", "PrintScript"));
+    events.receive(
+        SnippetMessages.LINT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "PrintScript"));
 
     List<EventsProbe.Published> requests = events.published(SnippetMessages.SNIPPET_NEEDS_LINT);
     assertThat(requests)
@@ -73,7 +74,7 @@ class SnippetMessagesTest {
     UUID id = create(ANA);
 
     events.receive(
-        SnippetMessages.REFORMAT_OWNER, Map.of("ownerId", ANA, "language", "printscript"));
+        SnippetMessages.FORMAT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
 
     JsonNode request = events.last(SnippetMessages.SNIPPET_NEEDS_FORMAT);
     assertThat(request.get("snippetId").asText()).isEqualTo(id.toString());
@@ -86,7 +87,7 @@ class SnippetMessagesTest {
     create(BETO);
 
     events.receive(
-        SnippetMessages.REVALIDATE_LANGUAGE, Map.of("language", "printscript", "version", "1.2"));
+        SnippetMessages.PARSER_RELEASED, Map.of("language", "printscript", "version", "1.2"));
 
     assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT)).hasSize(2);
   }
@@ -97,7 +98,8 @@ class SnippetMessagesTest {
     UUID healthy = create(ANA);
     contents.delete(broken);
 
-    events.receive(SnippetMessages.RELINT_OWNER, Map.of("ownerId", ANA, "language", "printscript"));
+    events.receive(
+        SnippetMessages.LINT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
 
     assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT))
         .extracting(request -> request.payload().get("snippetId").asText())
@@ -109,8 +111,8 @@ class SnippetMessagesTest {
     UUID id = create(ANA);
     Map<String, Object> rulesChanged = Map.of("ownerId", ANA, "language", "printscript");
 
-    events.receive("message-1", SnippetMessages.RELINT_OWNER, rulesChanged);
-    events.receive("message-1", SnippetMessages.RELINT_OWNER, rulesChanged);
+    events.receive("message-1", SnippetMessages.LINT_RULES_CHANGED, rulesChanged);
+    events.receive("message-1", SnippetMessages.LINT_RULES_CHANGED, rulesChanged);
 
     assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT)).hasSize(1);
     assertThat(snippets.findById(id).orElseThrow().getLintRevision()).isEqualTo(2);
@@ -121,18 +123,21 @@ class SnippetMessagesTest {
     Map<String, Object> result =
         Map.of("snippetId", UUID.randomUUID(), "revision", 1, "violations", List.of());
 
-    assertThatCode(() -> events.receive(SnippetMessages.LINT_RESULT, result))
+    assertThatCode(() -> events.receive(SnippetMessages.LINT_FINISHED, result))
         .doesNotThrowAnyException();
   }
 
   @Test
-  void rejectsUnknownTypesAndInvalidPayloads() {
-    assertThatThrownBy(() -> events.receive("snippet-teleported", Map.of()))
-        .isInstanceOf(UnprocessableMessageException.class);
-    assertThatThrownBy(() -> events.receive(SnippetMessages.SHARE_ADDED, Map.of("userId", BETO)))
+  void ignoresTypesItDoesNotReactTo() {
+    assertThatCode(() -> events.receive("tests-finished", Map.of())).doesNotThrowAnyException();
+  }
+
+  @Test
+  void rejectsInvalidPayloads() {
+    assertThatThrownBy(() -> events.receive(SnippetMessages.ACCESS_GRANTED, Map.of("userId", BETO)))
         .isInstanceOf(UnprocessableMessageException.class)
         .hasMessageContaining("snippetId");
-    assertThatThrownBy(() -> events.receive(SnippetMessages.SHARE_ADDED, "not json"))
+    assertThatThrownBy(() -> events.receive(SnippetMessages.ACCESS_GRANTED, "not json"))
         .isInstanceOf(UnprocessableMessageException.class);
   }
 
