@@ -67,7 +67,7 @@ class SnippetTestCaseControllerTest {
             .getContentAsString();
     snippetId = UUID.fromString(json.readTree(body).get("id").asText());
     events.receive(
-        SnippetMessages.SHARE_ADDED, Map.of("snippetId", snippetId, "userId", COLLABORATOR));
+        SnippetMessages.ACCESS_GRANTED, Map.of("snippetId", snippetId, "userId", COLLABORATOR));
   }
 
   @Test

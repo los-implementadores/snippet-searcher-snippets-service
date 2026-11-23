@@ -12,7 +12,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * Stands in for Redis in tests: reads what the service published to its outbox and delivers
- * messages as if the mediator had written them to the inbound stream.
+ * messages as if another service had published them to one of the inbound streams.
  */
 @TestComponent
 public class EventsProbe {

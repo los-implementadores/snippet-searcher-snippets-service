@@ -1,8 +1,8 @@
 package org.snippetsearcher.snippets.events;
 
 /**
- * Publishes to this service's outbound stream. Who consumes each event is decided by the event
- * mediator, not here.
+ * Publishes to this service's outbound stream. It doesn't know who consumes each event: every
+ * interested service reads the stream with its own consumer group.
  */
 public interface EventPublisher {
 

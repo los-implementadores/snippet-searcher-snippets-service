@@ -4,51 +4,52 @@ import org.snippetsearcher.snippets.events.MessageHandler;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-/** Which inbound message types this service understands, and what it does with each. */
+/** Which messages from other services this service understands, and what it does with each. */
 @Configuration
 class SnippetMessageHandlers {
 
   @Bean
-  MessageHandler<SnippetMessages.LintResult> lintResultHandler(SnippetMessageService service) {
+  MessageHandler<SnippetMessages.LintResult> lintFinishedHandler(SnippetMessageService service) {
     return MessageHandler.of(
-        SnippetMessages.LINT_RESULT, SnippetMessages.LintResult.class, service::applyLint);
+        SnippetMessages.LINT_FINISHED, SnippetMessages.LintResult.class, service::applyLint);
   }
 
   @Bean
-  MessageHandler<SnippetMessages.FormatResult> formatResultHandler(SnippetMessageService service) {
-    return MessageHandler.of(
-        SnippetMessages.FORMAT_RESULT, SnippetMessages.FormatResult.class, service::applyFormat);
-  }
-
-  @Bean
-  MessageHandler<SnippetMessages.ShareAdded> shareAddedHandler(SnippetMessageService service) {
-    return MessageHandler.of(
-        SnippetMessages.SHARE_ADDED, SnippetMessages.ShareAdded.class, service::addShare);
-  }
-
-  @Bean
-  MessageHandler<SnippetMessages.OwnerRulesChanged> relintOwnerHandler(
+  MessageHandler<SnippetMessages.FormatResult> formatFinishedHandler(
       SnippetMessageService service) {
     return MessageHandler.of(
-        SnippetMessages.RELINT_OWNER,
+        SnippetMessages.FORMAT_FINISHED, SnippetMessages.FormatResult.class, service::applyFormat);
+  }
+
+  @Bean
+  MessageHandler<SnippetMessages.ShareAdded> accessGrantedHandler(SnippetMessageService service) {
+    return MessageHandler.of(
+        SnippetMessages.ACCESS_GRANTED, SnippetMessages.ShareAdded.class, service::addShare);
+  }
+
+  @Bean
+  MessageHandler<SnippetMessages.OwnerRulesChanged> lintRulesChangedHandler(
+      SnippetMessageService service) {
+    return MessageHandler.of(
+        SnippetMessages.LINT_RULES_CHANGED,
         SnippetMessages.OwnerRulesChanged.class,
         service::relintOwner);
   }
 
   @Bean
-  MessageHandler<SnippetMessages.OwnerRulesChanged> reformatOwnerHandler(
+  MessageHandler<SnippetMessages.OwnerRulesChanged> formatRulesChangedHandler(
       SnippetMessageService service) {
     return MessageHandler.of(
-        SnippetMessages.REFORMAT_OWNER,
+        SnippetMessages.FORMAT_RULES_CHANGED,
         SnippetMessages.OwnerRulesChanged.class,
         service::reformatOwner);
   }
 
   @Bean
-  MessageHandler<SnippetMessages.LanguageReleased> revalidateLanguageHandler(
+  MessageHandler<SnippetMessages.LanguageReleased> parserReleasedHandler(
       SnippetMessageService service) {
     return MessageHandler.of(
-        SnippetMessages.REVALIDATE_LANGUAGE,
+        SnippetMessages.PARSER_RELEASED,
         SnippetMessages.LanguageReleased.class,
         service::revalidateLanguage);
   }
