@@ -54,7 +54,7 @@ public class SnippetService {
     snippet.contentChanged();
     Snippet saved = snippets.save(snippet);
     contents.save(saved.getId(), content);
-    events.publish(SnippetMessages.SNIPPET_SAVED, SnippetMessages.SnippetSaved.of(saved, content));
+    events.publish(SnippetMessages.SNIPPET_SAVED, snippetSaved(saved, content));
     return new SnippetDetails(saved, content);
   }
 
@@ -72,7 +72,7 @@ public class SnippetService {
     if (changes.content() != null) {
       contents.save(snippetId, content);
     }
-    events.publish(SnippetMessages.SNIPPET_SAVED, SnippetMessages.SnippetSaved.of(saved, content));
+    events.publish(SnippetMessages.SNIPPET_SAVED, snippetSaved(saved, content));
     return new SnippetDetails(saved, content);
   }
 
@@ -97,7 +97,7 @@ public class SnippetService {
   public void delete(String userId, UUID snippetId) {
     Snippet snippet = guard.requireOwned(snippetId, userId);
     snippets.delete(snippet);
-    contents.delete(snippetId);
+    contents.delete(snippetId, snippet.getFormattedKey());
     events.publish(
         SnippetMessages.SNIPPET_DELETED,
         new SnippetMessages.SnippetDeleted(snippetId, snippet.getOwnerId()));
@@ -115,13 +115,26 @@ public class SnippetService {
     if (!formatted) {
       content = contents.load(snippetId);
     } else if (snippet.hasFormattedVersion()) {
-      content = contents.loadFormatted(snippetId);
+      content = contents.loadFormatted(snippetId, snippet.getFormattedKey());
     } else {
       throw new ConflictException(
           "The formatted version of snippet " + snippetId + " is not ready yet");
     }
     String extension = languages.extensionOf(snippet.getLanguage());
     return new SnippetFile(fileName(snippet.getName(), extension), content);
+  }
+
+  private SnippetMessages.SnippetSaved snippetSaved(Snippet snippet, String content) {
+    return new SnippetMessages.SnippetSaved(
+        snippet.getId(),
+        snippet.getOwnerId(),
+        snippet.getLanguage(),
+        snippet.getVersion(),
+        content,
+        contents.contentKey(snippet.getId()),
+        contents.formattedKey(snippet.getId(), snippet.getFormatRevision()),
+        snippet.getLintRevision(),
+        snippet.getFormatRevision());
   }
 
   /** Checks language support and parsing; returns the metadata with the canonical language. */

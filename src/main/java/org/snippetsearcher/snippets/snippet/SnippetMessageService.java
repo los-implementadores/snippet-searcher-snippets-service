@@ -6,6 +6,8 @@ import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.snippetsearcher.snippets.events.EventPublisher;
+import org.snippetsearcher.snippets.events.UnprocessableMessageException;
+import org.snippetsearcher.snippets.storage.BlobKey;
 import org.snippetsearcher.snippets.storage.SnippetContentStore;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -48,21 +50,67 @@ public class SnippetMessageService {
             () -> LOGGER.info("Ignoring lint of deleted snippet {}", result.snippetId()));
   }
 
+  /**
+   * A language service formatted a snippet. If the result answers the current format request, the
+   * snippet points to it and the previous formatted version is deleted; otherwise it is discarded
+   * and, if it was written to the bucket, deleted too. Results that still carry the content inline
+   * are stored under the key of their revision.
+   *
+   * @throws UnprocessableMessageException if the result has neither key nor content, or its key is
+   *     not the one this service handed out for that revision
+   */
   public void applyFormat(SnippetMessages.FormatResult result) {
-    snippets
-        .findById(result.snippetId())
-        .ifPresentOrElse(
-            snippet -> {
-              if (snippet.applyFormat(result.revision())) {
-                contents.saveFormatted(snippet.getId(), result.content());
-              } else {
-                LOGGER.info(
-                    "Ignoring format of snippet {} for revision {}: it is outdated",
-                    snippet.getId(),
-                    result.revision());
-              }
-            },
-            () -> LOGGER.info("Ignoring format of deleted snippet {}", result.snippetId()));
+    BlobKey key = requireOwnKey(result);
+    boolean written = result.formattedKey() != null;
+    Optional<Snippet> found = snippets.findById(result.snippetId());
+    if (found.isEmpty()) {
+      LOGGER.info("Discarding format of deleted snippet {}", result.snippetId());
+      discard(written, key);
+      return;
+    }
+    Snippet snippet = found.get();
+    String previous = snippet.getFormattedKey();
+    if (!snippet.applyFormat(result.revision(), key.key())) {
+      LOGGER.info(
+          "Discarding format of snippet {} for revision {}: it is outdated",
+          snippet.getId(),
+          result.revision());
+      discard(written && !key.key().equals(previous), key);
+      return;
+    }
+    if (!written) {
+      contents.saveFormatted(key, result.content());
+    }
+    if (previous != null && !previous.equals(key.key())) {
+      contents.deleteFormatted(previous);
+    }
+  }
+
+  /** The key this service handed out for the revision the result answers. */
+  private BlobKey requireOwnKey(SnippetMessages.FormatResult result) {
+    if (result.formattedKey() == null && result.content() == null) {
+      throw new UnprocessableMessageException(
+          "Format of snippet " + result.snippetId() + " has neither formattedKey nor content");
+    }
+    BlobKey key = contents.formattedKey(result.snippetId(), result.revision());
+    if (result.formattedKey() != null && !result.formattedKey().equals(key)) {
+      throw new UnprocessableMessageException(
+          "Format of snippet "
+              + result.snippetId()
+              + " for revision "
+              + result.revision()
+              + " was written to "
+              + result.formattedKey()
+              + ", expected "
+              + key);
+    }
+    return key;
+  }
+
+  private void discard(boolean written, BlobKey key) {
+    if (written) {
+      contents.deleteFormatted(key.key());
+    }
   }
 
   public void addShare(SnippetMessages.ShareAdded share) {
@@ -102,16 +150,22 @@ public class SnippetMessageService {
             content ->
                 events.publish(
                     SnippetMessages.SNIPPET_NEEDS_LINT,
-                    analysisRequest(snippet, content, snippet.requestLint())));
+                    analysisRequest(snippet, content, null, snippet.requestLint())));
   }
 
   private void requestFormat(Snippet snippet) {
     contentOf(snippet)
         .ifPresent(
-            content ->
-                events.publish(
-                    SnippetMessages.SNIPPET_NEEDS_FORMAT,
-                    analysisRequest(snippet, content, snippet.requestFormat())));
+            content -> {
+              long revision = snippet.requestFormat();
+              events.publish(
+                  SnippetMessages.SNIPPET_NEEDS_FORMAT,
+                  analysisRequest(
+                      snippet,
+                      content,
+                      contents.formattedKey(snippet.getId(), revision),
+                      revision));
+            });
   }
 
   /**
@@ -126,14 +180,16 @@ public class SnippetMessageService {
     return content;
   }
 
-  private static SnippetMessages.AnalysisRequest analysisRequest(
-      Snippet snippet, String content, long revision) {
+  private SnippetMessages.AnalysisRequest analysisRequest(
+      Snippet snippet, String content, BlobKey formattedKey, long revision) {
     return new SnippetMessages.AnalysisRequest(
         snippet.getId(),
         snippet.getOwnerId(),
         snippet.getLanguage(),
         snippet.getVersion(),
         content,
+        contents.contentKey(snippet.getId()),
+        formattedKey,
         revision);
   }
 

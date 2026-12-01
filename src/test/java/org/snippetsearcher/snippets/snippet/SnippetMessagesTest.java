@@ -34,6 +34,7 @@ class SnippetMessagesTest {
   private static final String ANA = "auth0|ana";
   private static final String BETO = "auth0|beto";
   private static final String CODE = "println(\"hello\");";
+  private static final String BUCKET = "snippets";
 
   @Autowired private SnippetService service;
   @Autowired private SnippetRepository snippets;
@@ -65,6 +66,10 @@ class SnippetMessagesTest {
     JsonNode request = requests.get(0).payload();
     assertThat(request.get("revision").asLong()).isEqualTo(2);
     assertThat(request.get("content").asText()).isEqualTo(CODE);
+    String snippetId = request.get("snippetId").asText();
+    assertThat(request.get("contentKey").get("container").asText()).isEqualTo(BUCKET);
+    assertThat(request.get("contentKey").get("key").asText()).isEqualTo(snippetId);
+    assertThat(request.has("formattedKey")).isFalse();
     assertThat(snippets.findById(first).orElseThrow().getCompliance())
         .isEqualTo(ComplianceStatus.PENDING);
   }
@@ -79,6 +84,9 @@ class SnippetMessagesTest {
     JsonNode request = events.last(SnippetMessages.SNIPPET_NEEDS_FORMAT);
     assertThat(request.get("snippetId").asText()).isEqualTo(id.toString());
     assertThat(request.get("revision").asLong()).isEqualTo(2);
+    assertThat(request.get("contentKey").get("key").asText()).isEqualTo(id.toString());
+    assertThat(request.get("formattedKey").get("container").asText()).isEqualTo(BUCKET);
+    assertThat(request.get("formattedKey").get("key").asText()).isEqualTo(id + ".formatted.2");
   }
 
   @Test
@@ -96,7 +104,7 @@ class SnippetMessagesTest {
   void skipsSnippetsWhoseContentIsMissing() {
     UUID broken = create(ANA);
     UUID healthy = create(ANA);
-    contents.delete(broken);
+    contents.delete(broken, null);
 
     events.receive(
         SnippetMessages.LINT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
