@@ -90,14 +90,65 @@ class SnippetMessagesTest {
   }
 
   @Test
-  void newParserVersionRelintsEverySnippetOfTheLanguage() {
-    create(ANA);
-    create(BETO);
+  void newParserVersionRelintsAndReformatsEverySnippetOfTheLanguage() {
+    UUID first = create(ANA);
+    UUID second = create(BETO);
 
     events.receive(
         SnippetMessages.PARSER_RELEASED, Map.of("language", "printscript", "version", "1.2"));
 
-    assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT)).hasSize(2);
+    assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT))
+        .extracting(request -> request.payload().get("snippetId").asText())
+        .containsExactlyInAnyOrder(first.toString(), second.toString());
+    List<EventsProbe.Published> formats = events.published(SnippetMessages.SNIPPET_NEEDS_FORMAT);
+    assertThat(formats)
+        .extracting(request -> request.payload().get("snippetId").asText())
+        .containsExactlyInAnyOrder(first.toString(), second.toString());
+    for (EventsProbe.Published format : formats) {
+      JsonNode request = format.payload();
+      String snippetId = request.get("snippetId").asText();
+      assertThat(request.get("revision").asLong()).isEqualTo(2);
+      assertThat(request.get("contentKey").get("key").asText()).isEqualTo(snippetId);
+      assertThat(request.get("formattedKey").get("container").asText()).isEqualTo(BUCKET);
+      assertThat(request.get("formattedKey").get("key").asText())
+          .isEqualTo(snippetId + ".formatted.2");
+    }
+    Snippet snippet = snippets.findById(first).orElseThrow();
+    assertThat(snippet.getLintRevision()).isEqualTo(2);
+    assertThat(snippet.getFormatRevision()).isEqualTo(2);
+  }
+
+  @Test
+  void newParserVersionIgnoresSnippetsOfOtherLanguages() {
+    Snippet other =
+        snippets.save(
+            new Snippet(
+                UUID.randomUUID(), ANA, new SnippetMetadata("hello", null, "python", "3.12")));
+    contents.save(other.getId(), "print('hello')");
+
+    events.receive(
+        SnippetMessages.PARSER_RELEASED, Map.of("language", "printscript", "version", "1.2"));
+
+    assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT)).isEmpty();
+    assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_FORMAT)).isEmpty();
+  }
+
+  @Test
+  void newParserVersionSkipsSnippetsWhoseContentIsMissing() {
+    UUID broken = create(ANA);
+    UUID healthy = create(BETO);
+    contents.delete(broken, null);
+
+    events.receive(
+        SnippetMessages.PARSER_RELEASED, Map.of("language", "printscript", "version", "1.2"));
+
+    assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT))
+        .extracting(request -> request.payload().get("snippetId").asText())
+        .containsExactly(healthy.toString());
+    assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_FORMAT))
+        .extracting(request -> request.payload().get("snippetId").asText())
+        .containsExactly(healthy.toString());
+    assertThat(snippets.findById(broken).orElseThrow().getFormatRevision()).isEqualTo(1);
   }
 
   @Test
