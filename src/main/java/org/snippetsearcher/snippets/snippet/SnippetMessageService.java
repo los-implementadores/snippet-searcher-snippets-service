@@ -139,33 +139,44 @@ public class SnippetMessageService {
         .forEach(this::requestFormat);
   }
 
-  /** A new parser version was released: every snippet of the language is evaluated again. */
+  /**
+   * A new version of the language library was released. Its version covers every module, so it may
+   * have changed the linter or the formatter: every snippet of the language is linted and formatted
+   * again.
+   */
   public void revalidateLanguage(SnippetMessages.LanguageReleased release) {
-    snippets.findByLanguage(normalize(release.language())).forEach(this::requestLint);
+    snippets
+        .findByLanguage(normalize(release.language()))
+        .forEach(
+            snippet ->
+                contentOf(snippet)
+                    .ifPresent(
+                        content -> {
+                          publishLint(snippet, content);
+                          publishFormat(snippet, content);
+                        }));
   }
 
   private void requestLint(Snippet snippet) {
-    contentOf(snippet)
-        .ifPresent(
-            content ->
-                events.publish(
-                    SnippetMessages.SNIPPET_NEEDS_LINT,
-                    analysisRequest(snippet, content, null, snippet.requestLint())));
+    contentOf(snippet).ifPresent(content -> publishLint(snippet, content));
   }
 
   private void requestFormat(Snippet snippet) {
-    contentOf(snippet)
-        .ifPresent(
-            content -> {
-              long revision = snippet.requestFormat();
-              events.publish(
-                  SnippetMessages.SNIPPET_NEEDS_FORMAT,
-                  analysisRequest(
-                      snippet,
-                      content,
-                      contents.formattedKey(snippet.getId(), revision),
-                      revision));
-            });
+    contentOf(snippet).ifPresent(content -> publishFormat(snippet, content));
+  }
+
+  private void publishLint(Snippet snippet, String content) {
+    events.publish(
+        SnippetMessages.SNIPPET_NEEDS_LINT,
+        analysisRequest(snippet, content, null, snippet.requestLint()));
+  }
+
+  private void publishFormat(Snippet snippet, String content) {
+    long revision = snippet.requestFormat();
+    events.publish(
+        SnippetMessages.SNIPPET_NEEDS_FORMAT,
+        analysisRequest(
+            snippet, content, contents.formattedKey(snippet.getId(), revision), revision));
   }
 
   /**
