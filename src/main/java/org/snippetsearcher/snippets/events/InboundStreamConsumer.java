@@ -1,11 +1,13 @@
 package org.snippetsearcher.snippets.events;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -30,6 +32,9 @@ import org.springframework.stereotype.Component;
  * service's consumer group, so each message goes to one of its replicas. Other services read the
  * same streams with their own groups and get every message too.
  *
+ * <p>Each message is a transaction of its own in the APM, joined to the trace of the producer when
+ * the entry carries {@code traceHeaders} ({@link TracePropagation}).
+ *
  * <p>A message is acknowledged only after it was handled. One that fails stays pending and is
  * retried once it has been idle for {@code retryAfter}; after {@code maxDeliveries} attempts, or
  * right away if it can never be processed, it is copied to the dead letter stream and acknowledged,
@@ -40,17 +45,26 @@ import org.springframework.stereotype.Component;
 public class InboundStreamConsumer {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(InboundStreamConsumer.class);
+  private static final Pattern TYPE_NAME = Pattern.compile("[a-z0-9-]{1,64}");
 
   private final StringRedisTemplate redis;
   private final MessageDispatcher dispatcher;
   private final EventProperties properties;
+  private final TracePropagation tracing;
+  private final ObjectMapper json;
   private final Set<String> streamsWithGroup = new HashSet<>();
 
   public InboundStreamConsumer(
-      StringRedisTemplate redis, MessageDispatcher dispatcher, EventProperties properties) {
+      StringRedisTemplate redis,
+      MessageDispatcher dispatcher,
+      EventProperties properties,
+      TracePropagation tracing,
+      ObjectMapper json) {
     this.redis = redis;
     this.dispatcher = dispatcher;
     this.properties = properties;
+    this.tracing = tracing;
+    this.json = json;
   }
 
   @Scheduled(fixedDelayString = "${events.poll-interval-ms:500}")
@@ -111,6 +125,23 @@ public class InboundStreamConsumer {
 
   private void process(MapRecord<String, Object, Object> record) {
     EventMessage message = EventMessage.fromFields(record.getValue(), record.getId().getValue());
+    tracing.continueTrace(
+        transactionName(message),
+        TraceHeaders.fromJson(json, message.traceHeaders()),
+        () -> process(record, message));
+  }
+
+  /**
+   * One transaction name per type, so the APM groups them. The type comes from another service:
+   * anything that doesn't look like one is grouped as {@code other}, so arbitrary text never
+   * becomes a transaction name.
+   */
+  private static String transactionName(EventMessage message) {
+    String type = message.type();
+    return type != null && TYPE_NAME.matcher(type).matches() ? type : "other";
+  }
+
+  private void process(MapRecord<String, Object, Object> record, EventMessage message) {
     try {
       dispatcher.dispatch(message);
       acknowledge(record);
