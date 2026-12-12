@@ -2,8 +2,6 @@ package org.snippetsearcher.snippets.events;
 
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -12,9 +10,8 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -22,6 +19,9 @@ import tools.jackson.databind.ObjectMapper;
  * Routes an inbound message to the handler of its type, at most once per message id. The id is
  * recorded in the same transaction as the handler's changes, so a redelivered message (the producer
  * or this service crashed before acknowledging it) is skipped.
+ *
+ * <p>Handlers that are not {@link MessageHandler#transactional() transactional} commit their own
+ * steps ({@link MessageSteps}); the message id is recorded once all of them succeeded.
  */
 @Component
 public class MessageDispatcher {
@@ -29,16 +29,22 @@ public class MessageDispatcher {
   private static final Logger LOGGER = LoggerFactory.getLogger(MessageDispatcher.class);
 
   private final Map<String, MessageHandler<?>> handlers;
-  private final JdbcTemplate jdbc;
+  private final ProcessedMessages processed;
+  private final TransactionTemplate transactions;
   private final ObjectMapper json;
   private final Validator validator;
 
-  public MessageDispatcher(
-      List<MessageHandler<?>> handlers, JdbcTemplate jdbc, ObjectMapper json, Validator validator) {
+  MessageDispatcher(
+      List<MessageHandler<?>> handlers,
+      ProcessedMessages processed,
+      TransactionTemplate transactions,
+      ObjectMapper json,
+      Validator validator) {
     this.handlers =
         handlers.stream()
             .collect(Collectors.toUnmodifiableMap(MessageHandler::type, Function.identity()));
-    this.jdbc = jdbc;
+    this.processed = processed;
+    this.transactions = transactions;
     this.json = json;
     this.validator = validator;
   }
@@ -49,40 +55,39 @@ public class MessageDispatcher {
    *
    * @throws UnprocessableMessageException if the payload is invalid
    */
-  @Transactional
   public void dispatch(EventMessage message) {
     MessageHandler<?> handler = handlers.get(message.type());
     if (handler == null) {
       LOGGER.debug("Ignoring message {} ({}): no handler", message.id(), message.type());
       return;
     }
-    if (alreadyProcessed(message.id())) {
-      LOGGER.info("Skipping message {} ({}): already processed", message.id(), message.type());
-      return;
-    }
     MDC.put(CorrelationIds.MDC_KEY, CorrelationIds.orNew(message.correlationId()));
     try {
-      handle(handler, message);
-      jdbc.update(
-          "INSERT INTO processed_message (message_id, processed_at) VALUES (?, ?)",
-          message.id(),
-          OffsetDateTime.now(ZoneOffset.UTC));
+      if (handler.transactional()) {
+        transactions.executeWithoutResult(status -> dispatch(handler, message));
+      } else {
+        dispatch(handler, message);
+      }
     } finally {
       MDC.remove(CorrelationIds.MDC_KEY);
     }
   }
 
-  private boolean alreadyProcessed(String messageId) {
-    Integer count =
-        jdbc.queryForObject(
-            "SELECT COUNT(*) FROM processed_message WHERE message_id = ?",
-            Integer.class,
-            messageId);
-    return count != null && count > 0;
+  private void dispatch(MessageHandler<?> handler, EventMessage message) {
+    if (processed.contains(message.id())) {
+      LOGGER.info("Skipping message {} ({}): already processed", message.id(), message.type());
+      return;
+    }
+    handle(handler, message);
+    if (handler.transactional()) {
+      processed.record(message.id());
+    } else {
+      transactions.executeWithoutResult(status -> processed.record(message.id()));
+    }
   }
 
   private <T> void handle(MessageHandler<T> handler, EventMessage message) {
-    handler.handle(read(message, handler.payloadType()));
+    handler.handle(message.id(), read(message, handler.payloadType()));
   }
 
   private <T> T read(EventMessage message, Class<T> payloadType) {

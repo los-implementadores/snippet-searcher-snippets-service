@@ -3,9 +3,12 @@ package org.snippetsearcher.snippets.snippet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.snippetsearcher.snippets.events.EventPublisher;
+import org.snippetsearcher.snippets.events.MessageSteps;
 import org.snippetsearcher.snippets.events.UnprocessableMessageException;
 import org.snippetsearcher.snippets.storage.BlobKey;
 import org.snippetsearcher.snippets.storage.SnippetContentStore;
@@ -15,9 +18,11 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * Applies the messages that arrive on the inbound stream. Every operation is safe to repeat:
  * results for an older revision are discarded and sharing twice changes nothing.
+ *
+ * <p>Results and shares are applied in one transaction. Reprocessing many snippets (rule changes,
+ * new language versions) is not: each snippet commits on its own, see {@link MessageSteps}.
  */
 @Service
-@Transactional
 public class SnippetMessageService {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(SnippetMessageService.class);
@@ -25,14 +30,20 @@ public class SnippetMessageService {
   private final SnippetRepository snippets;
   private final SnippetContentStore contents;
   private final EventPublisher events;
+  private final MessageSteps steps;
 
   public SnippetMessageService(
-      SnippetRepository snippets, SnippetContentStore contents, EventPublisher events) {
+      SnippetRepository snippets,
+      SnippetContentStore contents,
+      EventPublisher events,
+      MessageSteps steps) {
     this.snippets = snippets;
     this.contents = contents;
     this.events = events;
+    this.steps = steps;
   }
 
+  @Transactional
   public void applyLint(SnippetMessages.LintResult result) {
     snippets
         .findById(result.snippetId())
@@ -59,6 +70,7 @@ public class SnippetMessageService {
    * @throws UnprocessableMessageException if the result has neither key nor content, or its key is
    *     not the one this service handed out for that revision
    */
+  @Transactional
   public void applyFormat(SnippetMessages.FormatResult result) {
     BlobKey key = requireOwnKey(result);
     boolean written = result.formattedKey() != null;
@@ -113,6 +125,7 @@ public class SnippetMessageService {
     }
   }
 
+  @Transactional
   public void addShare(SnippetMessages.ShareAdded share) {
     snippets
         .findById(share.snippetId())
@@ -122,39 +135,52 @@ public class SnippetMessageService {
   }
 
   /**
-   * The owner changed their lint rules: every snippet of theirs in that language is linted again.
+   * The owner changed their lint rules: every snippet of theirs in that language is linted again,
+   * each in its own transaction ({@link MessageSteps}).
    */
-  public void relintOwner(SnippetMessages.OwnerRulesChanged change) {
-    snippets
-        .findByOwnerIdAndLanguage(change.ownerId(), normalize(change.language()))
-        .forEach(this::requestLint);
+  public void relintOwner(String messageId, SnippetMessages.OwnerRulesChanged change) {
+    eachSnippet(
+        messageId,
+        snippets.findIdsByOwnerIdAndLanguage(change.ownerId(), normalize(change.language())),
+        this::requestLint);
   }
 
   /**
-   * The owner changed their format rules: every snippet of theirs in that language is reformatted.
+   * The owner changed their format rules: every snippet of theirs in that language is reformatted,
+   * each in its own transaction ({@link MessageSteps}).
    */
-  public void reformatOwner(SnippetMessages.OwnerRulesChanged change) {
-    snippets
-        .findByOwnerIdAndLanguage(change.ownerId(), normalize(change.language()))
-        .forEach(this::requestFormat);
+  public void reformatOwner(String messageId, SnippetMessages.OwnerRulesChanged change) {
+    eachSnippet(
+        messageId,
+        snippets.findIdsByOwnerIdAndLanguage(change.ownerId(), normalize(change.language())),
+        this::requestFormat);
   }
 
   /**
    * A new version of the language library was released. Its version covers every module, so it may
    * have changed the linter or the formatter: every snippet of the language is linted and formatted
-   * again.
+   * again, each in its own transaction ({@link MessageSteps}).
    */
-  public void revalidateLanguage(SnippetMessages.LanguageReleased release) {
-    snippets
-        .findByLanguage(normalize(release.language()))
-        .forEach(
-            snippet ->
-                contentOf(snippet)
-                    .ifPresent(
-                        content -> {
-                          publishLint(snippet, content);
-                          publishFormat(snippet, content);
-                        }));
+  public void revalidateLanguage(String messageId, SnippetMessages.LanguageReleased release) {
+    eachSnippet(
+        messageId,
+        snippets.findIdsByLanguage(normalize(release.language())),
+        snippet ->
+            contentOf(snippet)
+                .ifPresent(
+                    content -> {
+                      publishLint(snippet, content);
+                      publishFormat(snippet, content);
+                    }));
+  }
+
+  /**
+   * Runs {@code action} on each snippet in a transaction of its own: a failure only affects that
+   * snippet, and a retry of the message skips the snippets that were already done. Snippets deleted
+   * in the meantime are skipped.
+   */
+  private void eachSnippet(String messageId, List<UUID> ids, Consumer<Snippet> action) {
+    steps.runEach(messageId, ids, UUID::toString, id -> snippets.findById(id).ifPresent(action));
   }
 
   private void requestLint(Snippet snippet) {
@@ -181,7 +207,8 @@ public class SnippetMessageService {
 
   /**
    * A snippet whose content is missing is skipped, so one broken snippet doesn't stop the rest. If
-   * the bucket is down the exception propagates and the whole message is retried later.
+   * the bucket is down the exception propagates: that snippet's step fails and the message is
+   * retried later, starting from the snippets that are still missing.
    */
   private Optional<String> contentOf(Snippet snippet) {
     Optional<String> content = contents.find(snippet.getId());

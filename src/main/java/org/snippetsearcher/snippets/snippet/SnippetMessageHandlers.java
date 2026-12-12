@@ -30,7 +30,7 @@ class SnippetMessageHandlers {
   @Bean
   MessageHandler<SnippetMessages.OwnerRulesChanged> lintRulesChangedHandler(
       SnippetMessageService service) {
-    return MessageHandler.of(
+    return MessageHandler.inSteps(
         SnippetMessages.LINT_RULES_CHANGED,
         SnippetMessages.OwnerRulesChanged.class,
         service::relintOwner);
@@ -39,7 +39,7 @@ class SnippetMessageHandlers {
   @Bean
   MessageHandler<SnippetMessages.OwnerRulesChanged> formatRulesChangedHandler(
       SnippetMessageService service) {
-    return MessageHandler.of(
+    return MessageHandler.inSteps(
         SnippetMessages.FORMAT_RULES_CHANGED,
         SnippetMessages.OwnerRulesChanged.class,
         service::reformatOwner);
@@ -48,7 +48,7 @@ class SnippetMessageHandlers {
   @Bean
   MessageHandler<SnippetMessages.LanguageReleased> parserReleasedHandler(
       SnippetMessageService service) {
-    return MessageHandler.of(
+    return MessageHandler.inSteps(
         SnippetMessages.PARSER_RELEASED,
         SnippetMessages.LanguageReleased.class,
         service::revalidateLanguage);
