@@ -15,16 +15,22 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Snippet lifecycle: create, read, update, delete and download.
  *
  * <p>Validation is the only call to the language service the user waits for: an invalid snippet is
  * never saved. Lint and format happen afterwards, through events.
+ *
+ * <p>Calls to the language service and reads from the bucket happen outside the database
+ * transaction, so a slow or hung service doesn't hold a connection from the pool while it waits
+ * (issue #12). Writes to the bucket stay inside, next to the change they belong to. That's why the
+ * class isn't {@code @Transactional}: each method opens only the transactions it needs.
  */
 @Service
-@Transactional
 public class SnippetService {
 
   private static final Set<String> SORTABLE_FIELDS =
@@ -35,50 +41,68 @@ public class SnippetService {
   private final SnippetContentStore contents;
   private final LanguageRegistry languages;
   private final EventPublisher events;
+  private final TransactionTemplate writeTx;
+  private final TransactionTemplate readTx;
 
   public SnippetService(
       SnippetRepository snippets,
       SnippetAccessGuard guard,
       SnippetContentStore contents,
       LanguageRegistry languages,
-      EventPublisher events) {
+      EventPublisher events,
+      PlatformTransactionManager transactionManager) {
     this.snippets = snippets;
     this.guard = guard;
     this.contents = contents;
     this.languages = languages;
     this.events = events;
+    this.writeTx = new TransactionTemplate(transactionManager);
+    this.readTx = new TransactionTemplate(transactionManager);
+    this.readTx.setReadOnly(true);
   }
 
   public SnippetDetails create(String userId, SnippetMetadata metadata, String content) {
-    Snippet snippet = new Snippet(UUID.randomUUID(), userId, requireValid(metadata, content));
-    snippet.contentChanged();
-    Snippet saved = snippets.save(snippet);
-    contents.save(saved.getId(), content);
-    events.publish(SnippetMessages.SNIPPET_SAVED, snippetSaved(saved, content));
-    return new SnippetDetails(saved, content);
+    SnippetMetadata valid = requireValid(metadata, content);
+    return writeTx.execute(
+        status -> {
+          Snippet snippet = new Snippet(UUID.randomUUID(), userId, valid);
+          snippet.contentChanged();
+          Snippet saved = snippets.save(snippet);
+          contents.save(saved.getId(), content);
+          events.publish(SnippetMessages.SNIPPET_SAVED, snippetSaved(saved, content));
+          return new SnippetDetails(saved, content);
+        });
   }
 
   public SnippetDetails update(String userId, UUID snippetId, SnippetChanges changes) {
-    Snippet snippet = guard.requireOwned(snippetId, userId);
-    SnippetMetadata metadata = snippet.metadata().apply(changes);
+    Snippet current = readTx.execute(status -> guard.requireOwned(snippetId, userId));
+    SnippetMetadata metadata = current.metadata().apply(changes);
     String content = changes.content() == null ? contents.load(snippetId) : changes.content();
     if (!changes.affectsAnalysis()) {
-      snippet.describe(metadata);
-      return new SnippetDetails(snippets.save(snippet), content);
+      return writeTx.execute(
+          status -> {
+            Snippet snippet = guard.requireOwned(snippetId, userId);
+            snippet.describe(metadata);
+            return new SnippetDetails(snippets.save(snippet), content);
+          });
     }
-    snippet.describe(requireValid(metadata, content));
-    snippet.contentChanged();
-    Snippet saved = snippets.save(snippet);
-    if (changes.content() != null) {
-      contents.save(snippetId, content);
-    }
-    events.publish(SnippetMessages.SNIPPET_SAVED, snippetSaved(saved, content));
-    return new SnippetDetails(saved, content);
+    SnippetMetadata valid = requireValid(metadata, content);
+    return writeTx.execute(
+        status -> {
+          Snippet snippet = guard.requireOwned(snippetId, userId);
+          snippet.describe(valid);
+          snippet.contentChanged();
+          Snippet saved = snippets.save(snippet);
+          if (changes.content() != null) {
+            contents.save(snippetId, content);
+          }
+          events.publish(SnippetMessages.SNIPPET_SAVED, snippetSaved(saved, content));
+          return new SnippetDetails(saved, content);
+        });
   }
 
-  @Transactional(readOnly = true)
   public SnippetDetails get(String userId, UUID snippetId) {
-    Snippet snippet = guard.requireReadable(snippetId, userId);
+    Snippet snippet = readTx.execute(status -> guard.requireReadable(snippetId, userId));
     return new SnippetDetails(snippet, contents.load(snippetId));
   }
 
@@ -94,6 +118,7 @@ public class SnippetService {
     return snippets.findAll(query, pageable);
   }
 
+  @Transactional
   public void delete(String userId, UUID snippetId) {
     Snippet snippet = guard.requireOwned(snippetId, userId);
     snippets.delete(snippet);
@@ -108,9 +133,8 @@ public class SnippetService {
    *
    * @throws ConflictException if it is not ready yet
    */
-  @Transactional(readOnly = true)
   public SnippetFile download(String userId, UUID snippetId, boolean formatted) {
-    Snippet snippet = guard.requireReadable(snippetId, userId);
+    Snippet snippet = readTx.execute(status -> guard.requireReadable(snippetId, userId));
     String content;
     if (!formatted) {
       content = contents.load(snippetId);
