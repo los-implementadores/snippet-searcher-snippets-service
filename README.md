@@ -162,7 +162,7 @@ deduplicate by `id`. A language service reads every event but only acts on the o
 | `format-finished` | A language service | Points the snippet to the formatted version and deletes the previous one | `{snippetId, revision, formattedKey}` (during the transition also `{snippetId, revision, content}`) |
 | `lint-rules-changed` | A language service | Publishes `snippet-needs-lint` for each of the owner's snippets in that language | `{ownerId, language}` |
 | `format-rules-changed` | A language service | Publishes `snippet-needs-format` for each of the owner's snippets in that language | `{ownerId, language}` |
-| `parser-released` | A language service | Publishes `snippet-needs-lint` for every snippet of the language | `{language, version}` |
+| `parser-released` | A language service | Publishes `snippet-needs-lint` and `snippet-needs-format` for every snippet of the language: the version covers the whole library, formatter included | `{language, version}` |
 | `access-granted` | permissions | The user can read the snippet and its tests | `{snippetId, userId}` |
 
 Any other type on those streams is acknowledged and ignored: they belong to other services, which
