@@ -59,3 +59,9 @@ management:
     web:
       exposure:
         include: health
+
+# A test run (US 9): how long the stream to the UI stays open, and the most a user's
+# one-run-at-a-time lock lives if a replica dies mid-run.
+tests:
+  run:
+    timeout: ${TEST_RUN_TIMEOUT:30s}
