@@ -34,10 +34,12 @@ storage:
   container: ${STORAGE_CONTAINER:snippets}
   asset-service-url: ${ASSET_SERVICE_URL:http://localhost:8081}
 
-# The only streams this service knows. The event mediator routes everything else.
+# This service publishes to its own stream and reads the streams of the services it reacts to,
+# with its own consumer group. Adding a language service means adding its stream here.
 events:
   outbound-stream: ${EVENTS_OUTBOUND_STREAM:snippets.out}
-  inbound-stream: ${EVENTS_INBOUND_STREAM:snippets.in}
+  inbound-streams: ${EVENTS_INBOUND_STREAMS:printscript.out,permissions.out}
+  dead-letter-stream: ${EVENTS_DEAD_LETTER_STREAM:snippets.dead}
   consumer-group: snippets
   # One name per replica (in Swarm, each container has its own hostname)
   consumer-name: ${HOSTNAME:snippets}

@@ -2,8 +2,10 @@ package org.snippetsearcher.snippets.events;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -24,7 +26,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * Consumes the inbound stream with a consumer group, so each message goes to one replica.
+ * Consumes the inbound streams (the outbound streams of the services this one reacts to) with this
+ * service's consumer group, so each message goes to one of its replicas. Other services read the
+ * same streams with their own groups and get every message too.
  *
  * <p>A message is acknowledged only after it was handled. One that fails stays pending and is
  * retried once it has been idle for {@code retryAfter}; after {@code maxDeliveries} attempts, or
@@ -40,7 +44,7 @@ public class InboundStreamConsumer {
   private final StringRedisTemplate redis;
   private final MessageDispatcher dispatcher;
   private final EventProperties properties;
-  private boolean groupReady;
+  private final Set<String> streamsWithGroup = new HashSet<>();
 
   public InboundStreamConsumer(
       StringRedisTemplate redis, MessageDispatcher dispatcher, EventProperties properties) {
@@ -51,53 +55,52 @@ public class InboundStreamConsumer {
 
   @Scheduled(fixedDelayString = "${events.poll-interval-ms:500}")
   public void poll() {
-    try {
-      if (!groupReady) {
-        createGroup();
-        groupReady = true;
+    for (String stream : properties.inboundStreams()) {
+      try {
+        if (!streamsWithGroup.contains(stream)) {
+          createGroup(stream);
+          streamsWithGroup.add(stream);
+        }
+        retryPending(stream);
+        readNew(stream);
+      } catch (DataAccessException e) {
+        // Redis is down: nothing is lost, the messages wait in the stream until the next poll.
+        LOGGER.warn("Could not consume {}: {}", stream, e.getMessage());
       }
-      retryPending();
-      readNew();
-    } catch (DataAccessException e) {
-      // Redis is down: nothing is lost, the messages wait in the stream until the next poll.
-      LOGGER.warn("Could not consume {}: {}", properties.inboundStream(), e.getMessage());
     }
   }
 
-  private void readNew() {
+  private void readNew(String stream) {
     List<MapRecord<String, Object, Object>> records =
         redis
             .opsForStream()
             .read(
                 Consumer.from(properties.consumerGroup(), properties.consumerName()),
                 StreamReadOptions.empty().count(properties.batchSize()),
-                StreamOffset.create(properties.inboundStream(), ReadOffset.lastConsumed()));
+                StreamOffset.create(stream, ReadOffset.lastConsumed()));
     if (records != null) {
       records.forEach(this::process);
     }
   }
 
   /** Retries messages that failed (here or in a replica that died) once they have been idle. */
-  private void retryPending() {
+  private void retryPending(String stream) {
     for (PendingMessage pending :
         redis
             .opsForStream()
             .pending(
-                properties.inboundStream(),
-                properties.consumerGroup(),
-                Range.unbounded(),
-                properties.batchSize())) {
+                stream, properties.consumerGroup(), Range.unbounded(), properties.batchSize())) {
       if (pending.getElapsedTimeSinceLastDelivery().compareTo(properties.retryAfter()) < 0) {
         continue;
       }
       if (pending.getTotalDeliveryCount() >= properties.maxDeliveries()) {
-        deadLetter(pending.getId(), "Failed " + pending.getTotalDeliveryCount() + " times");
+        deadLetter(stream, pending.getId(), "Failed " + pending.getTotalDeliveryCount() + " times");
         continue;
       }
       redis
           .opsForStream()
           .claim(
-              properties.inboundStream(),
+              stream,
               properties.consumerGroup(),
               properties.consumerName(),
               properties.retryAfter(),
@@ -110,7 +113,7 @@ public class InboundStreamConsumer {
     EventMessage message = EventMessage.fromFields(record.getValue(), record.getId().getValue());
     try {
       dispatcher.dispatch(message);
-      acknowledge(record.getId());
+      acknowledge(record);
     } catch (UnprocessableMessageException e) {
       LOGGER.error(
           "Message {} ({}) cannot be processed: {}", message.id(), message.type(), e.getMessage());
@@ -125,11 +128,11 @@ public class InboundStreamConsumer {
     }
   }
 
-  private void deadLetter(RecordId id, String reason) {
+  private void deadLetter(String stream, RecordId id, String reason) {
     List<MapRecord<String, Object, Object>> records =
-        redis.opsForStream().range(properties.inboundStream(), Range.just(id.getValue()));
+        redis.opsForStream().range(stream, Range.just(id.getValue()));
     if (records == null || records.isEmpty()) {
-      acknowledge(id);
+      acknowledge(stream, id);
       return;
     }
     LOGGER.error("Message {} moved to {}: {}", id, properties.deadLetterStream(), reason);
@@ -140,27 +143,32 @@ public class InboundStreamConsumer {
     Map<String, String> fields = new HashMap<>();
     record.getValue().forEach((name, value) -> fields.put(name.toString(), value.toString()));
     fields.put("error", reason == null ? "unknown" : reason);
+    fields.put("sourceStream", record.getStream());
     fields.put("sourceEntryId", record.getId().getValue());
     redis
         .opsForStream()
         .add(StreamRecords.newRecord().in(properties.deadLetterStream()).ofMap(fields));
-    acknowledge(record.getId());
+    acknowledge(record);
   }
 
-  private void acknowledge(RecordId id) {
-    redis.opsForStream().acknowledge(properties.inboundStream(), properties.consumerGroup(), id);
+  private void acknowledge(MapRecord<String, Object, Object> record) {
+    acknowledge(record.getStream(), record.getId());
+  }
+
+  private void acknowledge(String stream, RecordId id) {
+    redis.opsForStream().acknowledge(stream, properties.consumerGroup(), id);
   }
 
   /**
    * Creates the stream and the group if they don't exist. The group starts at the beginning of the
    * stream, so messages written before this service ever ran are not lost.
    */
-  private void createGroup() {
-    byte[] stream = properties.inboundStream().getBytes(StandardCharsets.UTF_8);
+  private void createGroup(String stream) {
+    byte[] key = stream.getBytes(StandardCharsets.UTF_8);
     redis.execute(
         (RedisCallback<Void>)
             connection -> {
-              createGroup(connection, stream);
+              createGroup(connection, key);
               return null;
             });
   }

@@ -55,8 +55,9 @@ import org.testcontainers.utility.DockerImageName;
 class RedisStreamsTest {
 
   private static final String OUT = "snippets.out";
-  private static final String IN = "snippets.in";
-  private static final String DEAD = "snippets.in.dead";
+  private static final String IN = "printscript.out";
+  private static final String OTHER_IN = "permissions.out";
+  private static final String DEAD = "snippets.dead";
   private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
   @Container
@@ -104,7 +105,7 @@ class RedisStreamsTest {
     UUID id = createSnippet();
 
     send(
-        SnippetMessages.LINT_RESULT,
+        SnippetMessages.LINT_FINISHED,
         "{\"snippetId\":\"" + id + "\",\"revision\":1,\"violations\":[]}");
 
     await()
@@ -117,8 +118,46 @@ class RedisStreamsTest {
   }
 
   @Test
+  void consumesEveryConfiguredStream() {
+    UUID id = createSnippet();
+
+    send(
+        OTHER_IN,
+        SnippetMessages.ACCESS_GRANTED,
+        "{\"snippetId\":\"" + id + "\",\"userId\":\"auth0|beto\"}");
+
+    await()
+        .atMost(TIMEOUT)
+        .untilAsserted(
+            () ->
+                assertThat(
+                        jdbc.queryForObject(
+                            "SELECT COUNT(*) FROM snippet_share WHERE snippet_id = ?",
+                            Long.class,
+                            id))
+                    .isOne());
+    await().atMost(TIMEOUT).untilAsserted(() -> assertThat(pendingCount(OTHER_IN)).isZero());
+  }
+
+  @Test
+  void acknowledgesMessagesItDoesNotReactTo() {
+    String messageId = send("tests-finished", "{}");
+    String entryId = lastEntryId(IN);
+
+    await()
+        .atMost(TIMEOUT)
+        .untilAsserted(
+            () -> {
+              assertThat(lastDeliveredId(IN)).isEqualTo(entryId);
+              assertThat(pendingCount()).isZero();
+            });
+    assertThat(entries(DEAD))
+        .noneSatisfy(entry -> assertThat(entry.get("id")).isEqualTo(messageId));
+  }
+
+  @Test
   void movesMessagesThatCanNeverBeProcessedToTheDeadLetterStream() {
-    String messageId = send("snippet-teleported", "{}");
+    String messageId = send(SnippetMessages.ACCESS_GRANTED, "not json");
 
     await()
         .atMost(TIMEOUT)
@@ -128,7 +167,8 @@ class RedisStreamsTest {
                     .anySatisfy(
                         entry -> {
                           assertThat(entry.get("id")).isEqualTo(messageId);
-                          assertThat(entry.get("error")).contains("No handler");
+                          assertThat(entry.get("error")).contains("not a valid");
+                          assertThat(entry.get("sourceStream")).isEqualTo(IN);
                         }));
     await().atMost(TIMEOUT).untilAsserted(() -> assertThat(pendingCount()).isZero());
   }
@@ -161,12 +201,16 @@ class RedisStreamsTest {
   }
 
   private String send(String type, String payload) {
+    return send(IN, type, payload);
+  }
+
+  private String send(String stream, String type, String payload) {
     String id = UUID.randomUUID().toString();
     redis
         .opsForStream()
         .add(
             StreamRecords.newRecord()
-                .in(IN)
+                .in(stream)
                 .ofMap(Map.of("id", id, "type", type, "payload", payload)));
     return id;
   }
@@ -184,8 +228,24 @@ class RedisStreamsTest {
     return text;
   }
 
+  private String lastEntryId(String stream) {
+    return redis.opsForStream().reverseRange(stream, Range.unbounded()).get(0).getId().getValue();
+  }
+
+  private String lastDeliveredId(String stream) {
+    return redis.opsForStream().groups(stream).stream()
+        .filter(group -> "snippets".equals(group.groupName()))
+        .map(group -> group.lastDeliveredId())
+        .findFirst()
+        .orElse(null);
+  }
+
   private long pendingCount() {
-    return redis.opsForStream().pending(IN, "snippets").getTotalPendingMessages();
+    return pendingCount(IN);
+  }
+
+  private long pendingCount(String stream) {
+    return redis.opsForStream().pending(stream, "snippets").getTotalPendingMessages();
   }
 
   /** A handler that always fails, to exercise retries. */

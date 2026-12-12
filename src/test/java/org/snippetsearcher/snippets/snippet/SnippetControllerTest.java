@@ -135,7 +135,7 @@ class SnippetControllerTest {
     UUID id = createSnippet("hello");
 
     events.receive(
-        SnippetMessages.LINT_RESULT,
+        SnippetMessages.LINT_FINISHED,
         Map.of(
             "snippetId",
             id,
@@ -157,14 +157,14 @@ class SnippetControllerTest {
     updateContent(id, "let a: number = 1;");
 
     events.receive(
-        SnippetMessages.LINT_RESULT,
+        SnippetMessages.LINT_FINISHED,
         Map.of("snippetId", id, "revision", 1, "violations", List.of()));
 
     mvc.perform(get("/snippets/{id}", id).with(as(OWNER)))
         .andExpect(jsonPath("$.compliance").value("PENDING"));
 
     events.receive(
-        SnippetMessages.LINT_RESULT,
+        SnippetMessages.LINT_FINISHED,
         Map.of("snippetId", id, "revision", 2, "violations", List.of()));
 
     mvc.perform(get("/snippets/{id}", id).with(as(OWNER)))

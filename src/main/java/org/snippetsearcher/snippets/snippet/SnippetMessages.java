@@ -8,9 +8,9 @@ import java.util.UUID;
 import org.snippetsearcher.snippets.language.RuleViolation;
 
 /**
- * What this service publishes to its outbound stream and what it understands from its inbound
- * stream, in its own vocabulary. It doesn't know who consumes or produces them: the event mediator
- * translates between services. The full contract, with examples, is in the README.
+ * What this service publishes to its outbound stream, in its own vocabulary, and what it
+ * understands from the outbound streams of the services it reacts to, in their vocabulary (each
+ * producer names what happened to it). The full contract, with examples, is in the README.
  */
 public final class SnippetMessages {
 
@@ -25,12 +25,27 @@ public final class SnippetMessages {
   /** The snippet has to be formatted again (the owner's format rules changed). */
   public static final String SNIPPET_NEEDS_FORMAT = "snippet-needs-format";
 
-  public static final String LINT_RESULT = "lint-result";
-  public static final String FORMAT_RESULT = "format-result";
-  public static final String SHARE_ADDED = "share-added";
-  public static final String RELINT_OWNER = "relint-owner";
-  public static final String REFORMAT_OWNER = "reformat-owner";
-  public static final String REVALIDATE_LANGUAGE = "revalidate-language";
+  /** A language service linted a snippet. */
+  public static final String LINT_FINISHED = "lint-finished";
+
+  /** A language service formatted a snippet. */
+  public static final String FORMAT_FINISHED = "format-finished";
+
+  /** The permissions service gave a user read access to a snippet. */
+  public static final String ACCESS_GRANTED = "access-granted";
+
+  /** A user changed their lint rules for a language: their snippets have to be linted again. */
+  public static final String LINT_RULES_CHANGED = "lint-rules-changed";
+
+  /**
+   * A user changed their format rules for a language: their snippets have to be formatted again.
+   */
+  public static final String FORMAT_RULES_CHANGED = "format-rules-changed";
+
+  /**
+   * A language service runs a new parser version: every snippet of the language is linted again.
+   */
+  public static final String PARSER_RELEASED = "parser-released";
 
   private SnippetMessages() {}
 
@@ -71,22 +86,22 @@ public final class SnippetMessages {
       String content,
       long revision) {}
 
-  /** Consumed as {@link #LINT_RESULT}. An empty list of violations means compliant. */
+  /** Consumed as {@link #LINT_FINISHED}. An empty list of violations means compliant. */
   public record LintResult(
       @NotNull UUID snippetId,
       @NotNull Long revision,
       @NotNull List<@Valid @NotNull RuleViolation> violations) {}
 
-  /** Consumed as {@link #FORMAT_RESULT}. */
+  /** Consumed as {@link #FORMAT_FINISHED}. */
   public record FormatResult(
       @NotNull UUID snippetId, @NotNull Long revision, @NotNull String content) {}
 
-  /** Consumed as {@link #SHARE_ADDED}: the user can now read the snippet and its tests. */
+  /** Consumed as {@link #ACCESS_GRANTED}: the user can now read the snippet and its tests. */
   public record ShareAdded(@NotNull UUID snippetId, @NotBlank String userId) {}
 
-  /** Consumed as {@link #RELINT_OWNER} or {@link #REFORMAT_OWNER}. */
+  /** Consumed as {@link #LINT_RULES_CHANGED} or {@link #FORMAT_RULES_CHANGED}. */
   public record OwnerRulesChanged(@NotBlank String ownerId, @NotBlank String language) {}
 
-  /** Consumed as {@link #REVALIDATE_LANGUAGE}: a new parser version was released. */
+  /** Consumed as {@link #PARSER_RELEASED}: a new parser version was released. */
   public record LanguageReleased(@NotBlank String language, String version) {}
 }
