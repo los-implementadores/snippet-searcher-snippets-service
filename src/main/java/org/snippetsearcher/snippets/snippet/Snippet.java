@@ -10,6 +10,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -29,6 +30,10 @@ import org.hibernate.type.SqlTypes;
  * <p>Lint and format run asynchronously in the language service. Each request gets a new revision
  * and each result echoes the revision it answers, so a result that arrives late for older content
  * or older rules is discarded.
+ *
+ * <p>Updates are optimistically locked: a transaction that loaded an older copy fails instead of
+ * overwriting what another one committed in the meantime (for example, a late lint result would
+ * otherwise undo an edit and its new revision).
  */
 @Entity
 @Table(name = "snippet")
@@ -81,6 +86,10 @@ public class Snippet {
   @CollectionTable(name = "snippet_share", joinColumns = @JoinColumn(name = "snippet_id"))
   @Column(name = "user_id")
   private Set<String> sharedWith = new HashSet<>();
+
+  @Version
+  @Column(name = "lock_version", nullable = false)
+  private long lockVersion;
 
   @CreationTimestamp
   @Column(name = "created_at", nullable = false, updatable = false)

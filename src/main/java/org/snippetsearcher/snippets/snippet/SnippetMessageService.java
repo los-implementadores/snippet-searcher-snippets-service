@@ -15,6 +15,10 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * Applies the messages that arrive on the inbound stream. Every operation is safe to repeat:
  * results for an older revision are discarded and sharing twice changes nothing.
+ *
+ * <p>If a snippet changes while a message is being applied (an edit, or another message), the
+ * transaction fails with an optimistic locking error. That is a {@link RuntimeException}, so the
+ * message stays pending and is retried against the current state.
  */
 @Service
 @Transactional
@@ -78,6 +82,10 @@ public class SnippetMessageService {
       discard(written && !key.key().equals(previous), key);
       return;
     }
+    // Flushed before touching the bucket: if the snippet changed since it was loaded, this fails
+    // here and the message is retried (and then discarded as outdated) without deleting the
+    // formatted version the snippet still points to.
+    snippets.flush();
     if (!written) {
       contents.saveFormatted(key, result.content());
     }
