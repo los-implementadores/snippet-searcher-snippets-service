@@ -1,7 +1,5 @@
 package org.snippetsearcher.snippets.events;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
 import java.time.OffsetDateTime;
@@ -17,6 +15,8 @@ import org.slf4j.MDC;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Routes an inbound message to the handler of its type, at most once per message id. The id is
@@ -89,7 +89,7 @@ public class MessageDispatcher {
     T payload;
     try {
       payload = json.readValue(message.payload(), payloadType);
-    } catch (JsonProcessingException e) {
+    } catch (JacksonException e) {
       throw new UnprocessableMessageException(
           "Payload of message " + message.id() + " is not a valid " + message.type(), e);
     }

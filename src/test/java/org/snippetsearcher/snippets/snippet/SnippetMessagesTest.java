@@ -6,7 +6,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -23,6 +22,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
 
 /** Messages that arrive on the inbound stream, delivered as the mediator would. */
 @SpringBootTest
@@ -59,11 +59,11 @@ class SnippetMessagesTest {
 
     List<EventsProbe.Published> requests = events.published(SnippetMessages.SNIPPET_NEEDS_LINT);
     assertThat(requests)
-        .extracting(request -> request.payload().get("snippetId").asText())
+        .extracting(request -> request.payload().get("snippetId").asString())
         .containsExactlyInAnyOrder(first.toString(), second.toString());
     JsonNode request = requests.get(0).payload();
     assertThat(request.get("revision").asLong()).isEqualTo(2);
-    assertThat(request.get("content").asText()).isEqualTo(CODE);
+    assertThat(request.get("content").asString()).isEqualTo(CODE);
     assertThat(snippets.findById(first).orElseThrow().getCompliance())
         .isEqualTo(ComplianceStatus.PENDING);
   }
@@ -76,7 +76,7 @@ class SnippetMessagesTest {
         SnippetMessages.REFORMAT_OWNER, Map.of("ownerId", ANA, "language", "printscript"));
 
     JsonNode request = events.last(SnippetMessages.SNIPPET_NEEDS_FORMAT);
-    assertThat(request.get("snippetId").asText()).isEqualTo(id.toString());
+    assertThat(request.get("snippetId").asString()).isEqualTo(id.toString());
     assertThat(request.get("revision").asLong()).isEqualTo(2);
   }
 
@@ -100,7 +100,7 @@ class SnippetMessagesTest {
     events.receive(SnippetMessages.RELINT_OWNER, Map.of("ownerId", ANA, "language", "printscript"));
 
     assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT))
-        .extracting(request -> request.payload().get("snippetId").asText())
+        .extracting(request -> request.payload().get("snippetId").asString())
         .containsExactly(healthy.toString());
   }
 

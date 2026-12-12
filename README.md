@@ -23,7 +23,7 @@ waiting for an answer goes through two Redis Streams, and the event mediator rou
 
 ## Stack
 
-Java 17, Spring Boot 3.5, Gradle (Kotlin DSL), Postgres + Flyway, Redis Streams, JUnit 5 +
+Java 21, Spring Boot 4.1, Gradle (Kotlin DSL), Postgres + Flyway, Redis Streams, JUnit 5 +
 Testcontainers. Same quality gates as PrintScript: Spotless (google-java-format), Checkstyle, PMD.
 
 ```bash
