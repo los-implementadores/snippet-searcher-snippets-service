@@ -125,7 +125,7 @@ Publishing an image doesn't deploy it: nothing pulls it onto the VMs yet (that g
 | GET | `/snippets/{id}` | #6 | includes content and failing lint rules |
 | DELETE | `/snippets/{id}` | - | owner only; deletes tests and content |
 | GET | `/snippets/{id}/download?formatted=` | #13 | original or formatted file; `409` while the formatted version isn't ready |
-| GET | `/snippets/{id}/tests` | #8 | owner and collaborators |
+| GET | `/snippets/{id}/tests` | #8, #16 | owner and collaborators; each test has the `status` of its last automatic run (`pending`, `success`, `fail`), its `actualOutputs` and, if it failed, its `error` |
 | POST | `/snippets/{id}/tests` | #8 | `{name, inputs[], expectedOutputs[]}`; owner only |
 | PUT | `/snippets/{id}/tests/{testId}` | #8 | owner only |
 | DELETE | `/snippets/{id}/tests/{testId}` | #8 | owner only |
@@ -266,6 +266,7 @@ group each message goes to one replica. This service doesn't know who reads what
 | `snippet-deleted` | A snippet is deleted | `{snippetId, ownerId}` |
 | `snippet-needs-lint` | The owner's lint rules or the parser changed | `{snippetId, ownerId, language, version, content, contentKey, revision}` |
 | `snippet-needs-format` | The owner's format rules changed | `{snippetId, ownerId, language, version, content, contentKey, formattedKey, revision}` |
+| `snippet-needs-tests` | The content, language or version changed, a test was added, changed or removed, or the parser changed, and the snippet has tests (US #16) | `{snippetId, ownerId, language, version, contentKey, revision, tests: [{testId, inputs, expectedOutputs}]}` |
 
 The code goes by reference (claim check): `contentKey` and `formattedKey` are `{container, key}`
 in the bucket. `contentKey` is where the original is (`{container: "snippets", key: "<id>"}`);
@@ -292,6 +293,7 @@ language service reads every event but only acts on the ones whose
 | `lint-rules-changed` | A language service | Publishes `snippet-needs-lint` for each of the owner's snippets in that language | `{ownerId, language}` |
 | `format-rules-changed` | A language service | Publishes `snippet-needs-format` for each of the owner's snippets in that language | `{ownerId, language}` |
 | `parser-released` | A language service | Publishes `snippet-needs-lint` and `snippet-needs-format` for every snippet of the language: the version covers the whole library, formatter included | `{language, version}` |
+| `tests-finished` | A language service | Stores the result of each test | `{snippetId, revision, results: [{testId, result: "success" \| "fail", outputs, error}]}` |
 | `access-granted` | permissions | The user can read the snippet and its tests | `{snippetId, userId}` |
 
 Any other type on those streams is acknowledged and ignored: they belong to other services, which
@@ -300,6 +302,20 @@ publish events this one doesn't react to.
 Results must echo the `revision` they answer (`lintRevision` or `formatRevision` from
 `snippet-saved`, or `revision` from a `snippet-needs-*`). A result for an older revision is
 discarded, so a late answer for old content or old rules never overwrites a newer one.
+
+### Automatic test runs (US #16)
+
+Every change that can change a test's outcome starts a new test revision (`snippet.test_revision`)
+and publishes `snippet-needs-tests` with every test of the snippet: a new content, language or
+version, a test added, changed or removed, and `parser-released`. The `PUT` or `POST` answers
+without waiting, and the tests show as `pending` in `GET /snippets/{id}/tests` until the
+`tests-finished` of that revision arrives. A snippet without tests publishes nothing. Renaming or
+changing the description doesn't run them.
+
+Each test keeps its last result with the revision it answers, and only shows it while that revision
+is the current one. A `tests-finished` for an older revision or a deleted snippet is discarded, and
+so is the result of a test that no longer exists. The tests travel in the message (they are small);
+the code goes by `contentKey`, without `content`.
 
 `format-finished` must carry the `formattedKey` it received for that revision; any other key goes
 to `snippets.dead`. If the revision is the current one, the snippet points to that key and the
@@ -383,9 +399,6 @@ when its result arrives.
 
 ## Not done yet
 
-- US #9 (running a test while watching its output) is covered later in the course.
-- US #16 (run every test on each update): the language service would need the tests in
-  `snippet-saved`, and there is no `tests-result` message yet.
 - The length of the streams and the lag of the consumers are not measured yet (#16).
 - Events still carry `content` and re-emitting `snippet-needs-*` still downloads each snippet's code,
   until the language services read by key (claim check transition).

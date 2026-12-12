@@ -30,12 +30,17 @@ public class SnippetMessageService {
   private final SnippetRepository snippets;
   private final SnippetContentStore contents;
   private final EventPublisher events;
+  private final TestRunRequester tests;
 
   public SnippetMessageService(
-      SnippetRepository snippets, SnippetContentStore contents, EventPublisher events) {
+      SnippetRepository snippets,
+      SnippetContentStore contents,
+      EventPublisher events,
+      TestRunRequester tests) {
     this.snippets = snippets;
     this.contents = contents;
     this.events = events;
+    this.tests = tests;
   }
 
   public void applyLint(SnippetMessages.LintResult result) {
@@ -158,7 +163,7 @@ public class SnippetMessageService {
    * again. Only the requests are published here, one per snippet ({@link #reanalyze}).
    */
   public void revalidateLanguage(SnippetMessages.LanguageReleased release) {
-    requestReanalysis(snippets.findIdsByLanguage(normalize(release.language())), true, true);
+    requestReanalysis(snippets.findIdsByLanguage(normalize(release.language())), true, true, true);
   }
 
   /**
@@ -167,11 +172,15 @@ public class SnippetMessageService {
    * once it commits, each snippet is processed, retried and dead-lettered on its own.
    */
   private void requestReanalysis(List<UUID> ids, boolean lint, boolean format) {
+    requestReanalysis(ids, lint, format, false);
+  }
+
+  private void requestReanalysis(List<UUID> ids, boolean lint, boolean format, boolean runTests) {
     ids.forEach(
         id ->
             events.publishInternal(
                 SnippetMessages.SNIPPET_REANALYSIS_REQUESTED,
-                new SnippetMessages.ReanalysisRequest(id, lint, format)));
+                new SnippetMessages.ReanalysisRequest(id, lint, format, runTests)));
   }
 
   /**
@@ -191,6 +200,9 @@ public class SnippetMessageService {
                           }
                           if (request.format()) {
                             publishFormat(snippet, content);
+                          }
+                          if (request.tests()) {
+                            tests.requestTestRun(snippet);
                           }
                         }),
             () -> LOGGER.info("Ignoring reanalysis of deleted snippet {}", request.snippetId()));

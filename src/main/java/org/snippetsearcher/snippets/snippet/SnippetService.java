@@ -41,6 +41,7 @@ public class SnippetService {
   private final SnippetContentStore contents;
   private final LanguageRegistry languages;
   private final EventPublisher events;
+  private final TestRunRequester tests;
   private final TransactionTemplate writeTx;
   private final TransactionTemplate readTx;
 
@@ -50,12 +51,14 @@ public class SnippetService {
       SnippetContentStore contents,
       LanguageRegistry languages,
       EventPublisher events,
+      TestRunRequester tests,
       PlatformTransactionManager transactionManager) {
     this.snippets = snippets;
     this.guard = guard;
     this.contents = contents;
     this.languages = languages;
     this.events = events;
+    this.tests = tests;
     this.writeTx = new TransactionTemplate(transactionManager);
     this.readTx = new TransactionTemplate(transactionManager);
     this.readTx.setReadOnly(true);
@@ -100,6 +103,7 @@ public class SnippetService {
           }
           if (changes.affectsAnalysis()) {
             events.publish(SnippetMessages.SNIPPET_SAVED, snippetSaved(saved, content));
+            tests.requestTestRun(saved);
           }
           return new SnippetDetails(saved, content);
         });

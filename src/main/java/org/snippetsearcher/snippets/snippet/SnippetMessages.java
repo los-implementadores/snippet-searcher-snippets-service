@@ -124,5 +124,9 @@ public final class SnippetMessages {
   /**
    * Published to and consumed from the internal stream as {@link #SNIPPET_REANALYSIS_REQUESTED}.
    */
-  public record ReanalysisRequest(@NotNull UUID snippetId, boolean lint, boolean format) {}
+  public record ReanalysisRequest(@NotNull UUID snippetId, boolean lint, boolean format, boolean tests) {
+    public ReanalysisRequest(UUID snippetId, boolean lint, boolean format) {
+      this(snippetId, lint, format, false);
+    }
+  }
 }

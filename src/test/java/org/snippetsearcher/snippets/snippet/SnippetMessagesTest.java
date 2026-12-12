@@ -262,7 +262,7 @@ class SnippetMessagesTest {
 
   @Test
   void ignoresTypesItDoesNotReactTo() {
-    assertThatCode(() -> events.receive("tests-finished", Map.of())).doesNotThrowAnyException();
+    assertThatCode(() -> events.receive("snippet-executed", Map.of())).doesNotThrowAnyException();
   }
 
   @Test

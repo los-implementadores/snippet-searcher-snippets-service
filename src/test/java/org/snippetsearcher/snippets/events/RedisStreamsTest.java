@@ -155,7 +155,7 @@ class RedisStreamsTest {
 
   @Test
   void acknowledgesMessagesItDoesNotReactTo() {
-    String messageId = send("tests-finished", "{}");
+    String messageId = send("snippet-executed", "{}");
     String entryId = lastEntryId(IN);
 
     await()

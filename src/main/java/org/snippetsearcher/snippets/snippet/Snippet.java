@@ -81,6 +81,10 @@ public class Snippet {
   @Column(name = "format_revision", nullable = false)
   private long formatRevision;
 
+  /** Revision of the last test run request; only its results are accepted (US 16). */
+  @Column(name = "test_revision", nullable = false)
+  private long testRevision;
+
   /** Revision of the stored formatted version, if any. */
   @Column(name = "formatted_revision")
   private Long formattedRevision;
@@ -148,6 +152,15 @@ public class Snippet {
   public long requestFormat() {
     formatRevision++;
     return formatRevision;
+  }
+
+  /**
+   * Starts a new run of the snippet's tests: results of earlier runs no longer apply. Called when
+   * the content, language or version changes, and when a test is added, changed or removed.
+   */
+  public long requestTests() {
+    testRevision++;
+    return testRevision;
   }
 
   /** Records a lint result. Returns false, and changes nothing, if it answers an older request. */
@@ -241,6 +254,10 @@ public class Snippet {
 
   public long getFormatRevision() {
     return formatRevision;
+  }
+
+  public long getTestRevision() {
+    return testRevision;
   }
 
   /** Key in the bucket of the last formatted version stored, or null if there is none. */
