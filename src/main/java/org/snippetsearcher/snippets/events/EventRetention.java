@@ -25,8 +25,8 @@ import org.springframework.stereotype.Component;
  * behind loses nothing newer than {@code retention}. An entry id starts with the time it was added
  * in milliseconds, so the cutoff id is that time.
  *
- * <p>A processed id older than {@code retention} is no longer needed: the producers keep their
- * messages that long at most, so that message cannot be delivered again.
+ * <p>Outbound trimming is opt-in because permissions bootstraps ownership from its history.
+ * Processed ids are kept unless a replay bound is configured and agreed with every producer.
  */
 @Component
 @ConditionalOnProperty(name = "events.enabled", havingValue = "true", matchIfMissing = true)
@@ -57,9 +57,13 @@ public class EventRetention {
       initialDelayString = "${events.retention-initial-delay-ms:60000}")
   public void trim() {
     Instant cutoff = clock.instant().minus(properties.retention());
-    trimStream(properties.outboundStream(), cutoff);
+    if (properties.trimOutbound()) {
+      trimStream(properties.outboundStream(), cutoff);
+    }
     trimStream(properties.deadLetterStream(), cutoff);
-    deleteProcessedIds(cutoff);
+    if (properties.processedIdRetention() != null) {
+      deleteProcessedIds(clock.instant().minus(properties.processedIdRetention()));
+    }
   }
 
   /** Deletes the entries added before {@code cutoff}. Returns how many were deleted. */

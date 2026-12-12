@@ -6,8 +6,8 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import org.snippetsearcher.snippets.shared.BadRequestException;
 import java.util.function.Consumer;
+import org.snippetsearcher.snippets.shared.BadRequestException;
 import org.snippetsearcher.snippets.shared.DownstreamServiceException;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
@@ -93,6 +93,12 @@ public class HttpLanguageClient implements LanguageClient {
 
   @Override
   public TestRunResult runTest(TestRunRequest request, Consumer<String> onOutput) {
+    return runTest(request, onOutput, new RunCancellation());
+  }
+
+  @Override
+  public TestRunResult runTest(
+      TestRunRequest request, Consumer<String> onOutput, RunCancellation cancellation) {
     try {
       return restClient
           .post()
@@ -111,6 +117,7 @@ public class HttpLanguageClient implements LanguageClient {
                           + " to a test run",
                       null);
                 }
+                cancellation.onCancel(response::close);
                 return readEvents(response.getBody(), onOutput);
               });
     } catch (RestClientException e) {

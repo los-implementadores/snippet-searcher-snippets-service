@@ -24,8 +24,9 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param batchSize messages read, retried or relayed per poll, per stream
  * @param retryAfter how long a failed message waits before it is retried
  * @param maxDeliveries attempts before a message is moved to the dead letter stream
- * @param retention how long entries stay in the outbound and dead letter streams, and ids in {@code
- *     processed_message}, before {@link EventRetention} deletes them
+ * @param retention how long entries stay in streams selected for retention
+ * @param trimOutbound whether consumers can bootstrap without outbound history
+ * @param processedIdRetention optional deduplication window agreed with every inbound producer
  */
 @ConfigurationProperties("events")
 public record EventProperties(
@@ -39,10 +40,18 @@ public record EventProperties(
     @DefaultValue("100") int batchSize,
     @DefaultValue("30s") Duration retryAfter,
     @DefaultValue("5") int maxDeliveries,
-    @DefaultValue("7d") Duration retention) {
+    @DefaultValue("7d") Duration retention,
+    @DefaultValue("false") boolean trimOutbound,
+    Duration processedIdRetention) {
 
   public EventProperties {
     inboundStreams = List.copyOf(inboundStreams);
+    if (retention.isZero()
+        || retention.isNegative()
+        || (processedIdRetention != null
+            && (processedIdRetention.isZero() || processedIdRetention.isNegative()))) {
+      throw new IllegalArgumentException("Event retention must be positive");
+    }
   }
 
   /** Every stream this service consumes: the other services' and its own internal one. */

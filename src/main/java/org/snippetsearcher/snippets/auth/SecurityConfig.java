@@ -1,8 +1,7 @@
 package org.snippetsearcher.snippets.auth;
 
-import org.snippetsearcher.snippets.observability.UserMdcFilter;
-
 import org.snippetsearcher.snippets.execution.RunSocketConfig;
+import org.snippetsearcher.snippets.observability.UserMdcFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;

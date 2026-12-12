@@ -198,7 +198,7 @@ class SnippetMessagesTest {
   void aFailingSnippetOnlyHoldsBackItself() {
     UUID failing = create(ANA);
     UUID healthy = create(ANA);
-    doThrow(new IllegalStateException("bucket unavailable")).when(contents).find(failing);
+    doThrow(new IllegalStateException("bucket unavailable")).when(contents).find(failing, 1);
 
     events.receive(
         SnippetMessages.LINT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
@@ -214,12 +214,12 @@ class SnippetMessagesTest {
   void aRetriedReanalysisDoesNotRepeatTheSnippetsAlreadyRequested() {
     UUID failing = create(ANA);
     UUID healthy = create(ANA);
-    doThrow(new IllegalStateException("bucket unavailable")).when(contents).find(failing);
+    doThrow(new IllegalStateException("bucket unavailable")).when(contents).find(failing, 1);
     events.receive(
         SnippetMessages.LINT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
     events.deliverInternal();
 
-    doCallRealMethod().when(contents).find(failing);
+    doCallRealMethod().when(contents).find(failing, 1);
     assertThat(events.deliverInternal()).isEmpty();
 
     assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT))

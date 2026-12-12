@@ -74,7 +74,7 @@ class TestRunsTest {
     assertThat(request.get("ownerId").asString()).isEqualTo(ANA);
     assertThat(request.get("language").asString()).isEqualTo("printscript");
     assertThat(request.get("version").asString()).isEqualTo("1.1");
-    assertThat(request.get("contentKey").get("key").asString()).isEqualTo(snippetId.toString());
+    assertThat(request.get("contentKey").get("key").asString()).isEqualTo(snippetId + ".1");
     assertThat(request.get("revision").asLong()).isEqualTo(2);
     assertThat(request.get("tests")).hasSize(2);
     assertThat(request.get("tests").get(0).get("testId").asString()).isEqualTo(first.toString());
@@ -160,6 +160,7 @@ class TestRunsTest {
     events.receive(
         SnippetMessages.PARSER_RELEASED, Map.of("language", "printscript", "version", "2.0.1"));
 
+    assertThat(events.deliverInternal()).isEmpty();
     assertThat(events.published(TestCaseMessages.SNIPPET_NEEDS_TESTS)).hasSize(before + 1);
   }
 

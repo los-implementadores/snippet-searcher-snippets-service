@@ -65,7 +65,7 @@ public class RunSocketHandler extends TextWebSocketHandler {
   private final SnippetService snippets;
   private final InteractiveRunClient runs;
   private final ObjectMapper json;
-  private final Map<String, InteractiveRunClient.Channel> channels = new ConcurrentHashMap<>();
+  private final Map<String, RunState> channels = new ConcurrentHashMap<>();
 
   public RunSocketHandler(
       JwtDecoder jwtDecoder,
@@ -80,11 +80,13 @@ public class RunSocketHandler extends TextWebSocketHandler {
 
   @Override
   public void afterConnectionEstablished(WebSocketSession session) {
+    RunState state = new RunState();
+    channels.put(session.getId(), state);
     session.setTextMessageSizeLimit(MAX_MESSAGE_BYTES);
     CompletableFuture.delayedExecutor(AUTH_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)
         .execute(
             () -> {
-              if (session.isOpen() && !channels.containsKey(session.getId())) {
+              if (session.isOpen() && !state.isAuthenticated()) {
                 close(session, UNAUTHORIZED);
               }
             });
@@ -99,9 +101,13 @@ public class RunSocketHandler extends TextWebSocketHandler {
       close(session, CloseStatus.BAD_DATA.withReason("Malformed message"));
       return;
     }
-    InteractiveRunClient.Channel channel = channels.get(session.getId());
-    if (channel == null && "auth".equals(inbound.type())) {
-      start(session, inbound.token());
+    RunState state = channels.get(session.getId());
+    if (state == null) {
+      return;
+    }
+    InteractiveRunClient.Channel channel = state.channel();
+    if ("auth".equals(inbound.type()) && state.beginAuth()) {
+      start(session, inbound.token(), state);
     } else if (channel != null && "input".equals(inbound.type())) {
       String value = inbound.value() == null ? "" : inbound.value();
       channel.send(json.writeValueAsString(Map.of("type", "input", "value", value)));
@@ -112,13 +118,13 @@ public class RunSocketHandler extends TextWebSocketHandler {
 
   @Override
   public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-    InteractiveRunClient.Channel channel = channels.remove(session.getId());
-    if (channel != null) {
-      channel.close();
+    RunState state = channels.remove(session.getId());
+    if (state != null) {
+      state.close();
     }
   }
 
-  private void start(WebSocketSession session, String token) {
+  private void start(WebSocketSession session, String token, RunState state) {
     Jwt jwt;
     try {
       jwt = jwtDecoder.decode(token);
@@ -127,6 +133,7 @@ public class RunSocketHandler extends TextWebSocketHandler {
       close(session, UNAUTHORIZED);
       return;
     }
+    state.authenticated();
     UUID snippetId = snippetId(session.getUri());
     SnippetDetails details;
     try {
@@ -138,8 +145,7 @@ public class RunSocketHandler extends TextWebSocketHandler {
     WebSocketSession browser =
         new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MS, BUFFER_SIZE_LIMIT);
     try {
-      channels.put(
-          session.getId(),
+      state.attach(
           runs.start(
               details.snippet().getLanguage(),
               details.content(),
@@ -172,6 +178,51 @@ public class RunSocketHandler extends TextWebSocketHandler {
     }
   }
 
+  /** Owns a channel even when its browser closes before the connection finishes opening. */
+  private static final class RunState {
+    private InteractiveRunClient.Channel channel;
+    private boolean authenticating;
+    private boolean authenticated;
+    private boolean closed;
+
+    synchronized boolean beginAuth() {
+      if (closed || authenticating) {
+        return false;
+      }
+      authenticating = true;
+      return true;
+    }
+
+    synchronized void authenticated() {
+      authenticated = true;
+    }
+
+    synchronized boolean isAuthenticated() {
+      return authenticated;
+    }
+
+    synchronized InteractiveRunClient.Channel channel() {
+      return channel;
+    }
+
+    synchronized void attach(InteractiveRunClient.Channel opened) {
+      if (closed) {
+        opened.close();
+      } else {
+        channel = opened;
+      }
+    }
+
+    synchronized void close() {
+      if (!closed) {
+        closed = true;
+        if (channel != null) {
+          channel.close();
+        }
+      }
+    }
+  }
+
   /** What the browser sends: {@code auth} uses token; {@code input}, value. */
   record Inbound(String type, String token, String value) {}
 
@@ -198,7 +249,10 @@ public class RunSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void onClosed(int code, String reason) {
-      channels.remove(browser.getId());
+      RunState state = channels.remove(browser.getId());
+      if (state != null) {
+        state.close();
+      }
       if (code != CloseStatus.NORMAL.getCode()) {
         LOG.warn("language service closed the run, code={}, reason={}", code, reason);
       }

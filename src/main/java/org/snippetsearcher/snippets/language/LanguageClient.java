@@ -25,4 +25,10 @@ public interface LanguageClient {
    *     fails or the stream ends without a result
    */
   TestRunResult runTest(TestRunRequest request, Consumer<String> onOutput);
+
+  /** Runs a test whose upstream connection can be closed when the caller leaves or times out. */
+  default TestRunResult runTest(
+      TestRunRequest request, Consumer<String> onOutput, RunCancellation cancellation) {
+    return runTest(request, onOutput);
+  }
 }

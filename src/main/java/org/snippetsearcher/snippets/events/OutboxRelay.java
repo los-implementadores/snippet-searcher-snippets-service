@@ -14,9 +14,9 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Moves stored events from the outbox to the outbound or internal stream, oldest first. An event is deleted
- * from the outbox only after Redis accepted it, so a crash in between publishes it twice, never
- * zero times: consumers deduplicate by message id.
+ * Moves stored events from the outbox to the outbound or internal stream, oldest first. An event is
+ * deleted from the outbox only after Redis accepted it, so a crash in between publishes it twice,
+ * never zero times: consumers deduplicate by message id.
  *
  * <p>Each poll locks its batch with {@code FOR UPDATE SKIP LOCKED} until it commits, so several
  * replicas take different batches instead of publishing the same events (issue #15). Events of

@@ -53,6 +53,10 @@ events:
   # Entries of snippets.out and snippets.dead, and processed ids, older than this are deleted
   # (hourly). Inbound streams are trimmed by their producers.
   retention: ${EVENTS_RETENTION:7d}
+  # Enable only once consumers can bootstrap without the full history.
+  trim-outbound: ${EVENTS_TRIM_OUTBOUND:false}
+  # Leave unset until upstream producers agree on a maximum replay window.
+  processed-id-retention: ${EVENTS_PROCESSED_ID_RETENTION:}
 
 # Where each language service is (to validate snippets before saving them; lint and format go
 # through events) and the extension of its files. The versions are not here: each language service

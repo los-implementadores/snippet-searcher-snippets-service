@@ -9,10 +9,13 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -54,7 +57,7 @@ class ProcessedMessageRetentionTest {
     processed("old", NOW.minus(Duration.ofDays(8)));
     processed("recent", NOW.minus(Duration.ofDays(6)));
 
-    retention().trim();
+    retention("7d").trim();
 
     assertThat(jdbc.queryForList("SELECT message_id FROM processed_message", String.class))
         .isEqualTo(List.of("recent"));
@@ -68,11 +71,28 @@ class ProcessedMessageRetentionTest {
   }
 
   /** Redis is a mock that answers nothing: trimming the streams is covered elsewhere. */
+  @Test
+  void keepsDeduplicationIdsWithoutAnAgreedReplayBound() {
+    processed("old", NOW.minus(Duration.ofDays(8)));
+    retention().trim();
+    assertThat(jdbc.queryForList("SELECT message_id FROM processed_message", String.class))
+        .containsExactly("old");
+  }
+
   private EventRetention retention() {
+    return retention(null);
+  }
+
+  private EventRetention retention(String period) {
     return new EventRetention(
         mock(StringRedisTemplate.class),
         jdbc,
-        OutboxTraceHeadersTest.defaultProperties(),
+        period == null
+            ? OutboxTraceHeadersTest.defaultProperties()
+            : new Binder(
+                    new MapConfigurationPropertySource(
+                        Map.of("events.processed-id-retention", period)))
+                .bindOrCreate("events", EventProperties.class),
         Clock.fixed(NOW, ZoneOffset.UTC));
   }
 }

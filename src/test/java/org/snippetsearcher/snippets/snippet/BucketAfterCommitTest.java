@@ -152,6 +152,7 @@ class BucketAfterCommitTest {
   private void reformat() {
     events.receive(
         SnippetMessages.FORMAT_RULES_CHANGED, Map.of("ownerId", OWNER, "language", "printscript"));
+    assertThat(events.deliverInternal()).isEmpty();
   }
 
   private static SnippetChanges contentChange(String content) {

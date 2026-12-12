@@ -127,7 +127,7 @@ class SnippetTestRunControllerTest {
     runAndWait(OWNER);
 
     ArgumentCaptor<TestRunRequest> sent = ArgumentCaptor.forClass(TestRunRequest.class);
-    verify(printScript).runTest(sent.capture(), any());
+    verify(printScript).runTest(sent.capture(), any(), any());
     assertThat(sent.getValue())
         .isEqualTo(new TestRunRequest(CODE, "1.1", List.of("a"), List.of("x", "a")));
   }
@@ -153,7 +153,7 @@ class SnippetTestRunControllerTest {
   @Test
   void forwardsTheCallersToken() throws Exception {
     AtomicReference<Object> caller = new AtomicReference<>();
-    when(printScript.runTest(any(), any()))
+    when(printScript.runTest(any(), any(), any()))
         .thenAnswer(
             invocation -> {
               caller.set(SecurityContextHolder.getContext().getAuthentication());
@@ -174,7 +174,7 @@ class SnippetTestRunControllerTest {
         .andExpect(request().asyncNotStarted())
         .andExpect(status().isNotFound());
 
-    verify(printScript, never()).runTest(any(), any());
+    verify(printScript, never()).runTest(any(), any(), any());
   }
 
   @Test
@@ -195,7 +195,7 @@ class SnippetTestRunControllerTest {
     } finally {
       running.release();
     }
-    verify(printScript, never()).runTest(any(), any());
+    verify(printScript, never()).runTest(any(), any(), any());
   }
 
   @Test
@@ -209,7 +209,7 @@ class SnippetTestRunControllerTest {
 
   @Test
   void aFailureOfTheLanguageServiceEndsWithAnErrorEvent() throws Exception {
-    when(printScript.runTest(any(), any()))
+    when(printScript.runTest(any(), any(), any()))
         .thenAnswer(
             invocation -> {
               Consumer<String> onOutput = invocation.getArgument(1);
@@ -235,7 +235,7 @@ class SnippetTestRunControllerTest {
   }
 
   private void printsAndEndsWith(TestRunResult result, String... lines) {
-    when(printScript.runTest(any(), any()))
+    when(printScript.runTest(any(), any(), any()))
         .thenAnswer(
             invocation -> {
               Consumer<String> onOutput = invocation.getArgument(1);

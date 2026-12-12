@@ -54,7 +54,7 @@ public class SnippetTestRuns implements TestRunRequester {
             snippet.getOwnerId(),
             snippet.getLanguage(),
             snippet.getVersion(),
-            contents.contentKey(snippet.getId()),
+            contents.contentKey(snippet.getId(), snippet.getContentRevision()),
             revision,
             tests.stream()
                 .map(

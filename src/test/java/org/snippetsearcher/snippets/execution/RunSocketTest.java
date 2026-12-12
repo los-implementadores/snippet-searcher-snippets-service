@@ -96,7 +96,7 @@ class RunSocketTest {
             Map.of(
                 "printscript",
                 new LanguageProperties.Provider(
-                    "http://localhost:" + port + "/fake-language", "ps", List.of("1.1"))));
+                    "http://localhost:" + port + "/fake-language", "ps")));
     WebSocketInteractiveRunClient real =
         new WebSocketInteractiveRunClient(toTheFake, new StandardWebSocketClient(), json);
     when(runs.start(anyString(), anyString(), anyString(), anyMap(), anyString(), any()))

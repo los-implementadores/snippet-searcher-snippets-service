@@ -83,13 +83,15 @@ public class SnippetService {
     long expectedVersion = current.getLockVersion();
     long previousRevision = current.getContentRevision();
     SnippetMetadata metadata = current.metadata().apply(changes);
-    String content = changes.content() == null ? contents.load(snippetId, previousRevision) : changes.content();
+    String content =
+        changes.content() == null ? contents.load(snippetId, previousRevision) : changes.content();
     SnippetMetadata valid = changes.affectsAnalysis() ? requireValid(metadata, content) : metadata;
     return writeTx.execute(
         status -> {
           Snippet snippet = guard.requireOwned(snippetId, userId);
           if (snippet.getLockVersion() != expectedVersion) {
-            throw new org.springframework.orm.ObjectOptimisticLockingFailureException(Snippet.class, snippetId);
+            throw new org.springframework.orm.ObjectOptimisticLockingFailureException(
+                Snippet.class, snippetId);
           }
           snippet.describe(valid);
           if (changes.affectsAnalysis()) {
@@ -110,9 +112,12 @@ public class SnippetService {
   }
 
   public SnippetDetails get(String userId, UUID snippetId) {
-    SnippetDetails snapshot = readTx.execute(status -> new SnippetDetails(guard.requireReadable(snippetId, userId), null));
+    SnippetDetails snapshot =
+        readTx.execute(
+            status -> new SnippetDetails(guard.requireReadable(snippetId, userId), null));
     Snippet snippet = snapshot.snippet();
-    return new SnippetDetails(snippet, contents.load(snippetId, snippet.getContentRevision()), snapshot.lintViolations());
+    return new SnippetDetails(
+        snippet, contents.load(snippetId, snippet.getContentRevision()), snapshot.lintViolations());
   }
 
   @Transactional(readOnly = true)

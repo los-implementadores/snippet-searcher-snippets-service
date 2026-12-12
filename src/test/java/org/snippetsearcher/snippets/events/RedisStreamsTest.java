@@ -207,7 +207,7 @@ class RedisStreamsTest {
             .toList();
     UUID healthy = ids.get(0);
     UUID failing = ids.get(1);
-    doThrow(new IllegalStateException("bucket unavailable")).when(contents).find(failing);
+    doThrow(new IllegalStateException("bucket unavailable")).when(contents).find(failing, 1);
 
     send(
         SnippetMessages.LINT_RULES_CHANGED,

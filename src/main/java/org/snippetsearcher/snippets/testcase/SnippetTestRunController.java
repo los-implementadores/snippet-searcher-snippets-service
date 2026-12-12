@@ -7,6 +7,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.snippetsearcher.snippets.language.TestRunResult;
@@ -40,6 +43,7 @@ public class SnippetTestRunController {
 
   private final SnippetTestRunService service;
   private final TestRunProperties properties;
+  private final ScheduledExecutorService deadlines = Executors.newSingleThreadScheduledExecutor();
 
   /**
    * The run blocks its thread until it ends, so each one gets its own (virtual) thread. It carries
@@ -62,9 +66,37 @@ public class SnippetTestRunController {
       @PathVariable UUID testCaseId) {
     SnippetTestRunService.TestRun run = service.start(user.getSubject(), snippetId, testCaseId);
     SseEmitter emitter = new SseEmitter(properties.timeout().toMillis());
+    FutureTask<Void> worker = new FutureTask<>(() -> runAndSend(run, emitter), null);
+    Runnable cancel =
+        () -> {
+          try {
+            run.cancel();
+          } finally {
+            worker.cancel(true);
+          }
+        };
+    var deadline =
+        deadlines.schedule(
+            () -> {
+              try {
+                cancel.run();
+              } finally {
+                emitter.complete();
+              }
+            },
+            properties.timeout().toMillis(),
+            TimeUnit.MILLISECONDS);
+    emitter.onTimeout(cancel);
+    emitter.onError(error -> cancel.run());
+    emitter.onCompletion(
+        () -> {
+          deadline.cancel(false);
+          cancel.run();
+        });
     try {
-      executor.execute(() -> runAndSend(run, emitter));
+      executor.execute(worker);
     } catch (RuntimeException e) {
+      deadline.cancel(false);
       run.cancel();
       throw e;
     }
@@ -73,6 +105,7 @@ public class SnippetTestRunController {
 
   @PreDestroy
   void shutdown() {
+    deadlines.shutdownNow();
     executor.shutdownNow();
   }
 

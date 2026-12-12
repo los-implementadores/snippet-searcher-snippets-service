@@ -33,7 +33,7 @@ Testcontainers. Same quality gates as PrintScript: Spotless (google-java-format)
 ./gradlew installGitHooks  # pre-commit / pre-push hooks
 ```
 
-`RedisStreamsTest` and `StreamRetentionTest` run against a real Redis with Testcontainers and is skipped when Docker isn't
+`RedisStreamsTest` and `StreamRetentionTest` run against a real Redis with Testcontainers and are skipped when Docker isn't
 available. `src/test/resources/docker-java.properties` pins the Docker API version, because Docker
 Engine 29 rejects the old one Testcontainers 1.21 asks for by default.
 
@@ -53,7 +53,9 @@ AUTH_ISSUER_URI=https://<tenant>.auth0.com/ AUTH_AUDIENCE=<api-audience> ./gradl
 | `EVENTS_OUTBOUND_STREAM` | `snippets.out` |
 | `EVENTS_INBOUND_STREAMS` | `printscript.out,permissions.out` (one per language service, plus permissions) |
 | `EVENTS_DEAD_LETTER_STREAM` | `snippets.dead` |
-| `EVENTS_RETENTION` | `7d` (how long entries and processed ids are kept, see [Retention](#retention)) |
+| `EVENTS_RETENTION` | `7d` (dead-letter retention; outbound retention when enabled) |
+| `EVENTS_TRIM_OUTBOUND` | `false` (enable only after consumers have another bootstrap source) |
+| `EVENTS_PROCESSED_ID_RETENTION` | unset (keep deduplication ids until upstream replay is bounded) |
 | `STORAGE_TYPE` | `asset-service` (`in-memory` only for tests) |
 | `ASSET_SERVICE_URL` | `http://localhost:8081` |
 | `STORAGE_CONTAINER` | `snippets` |
@@ -373,18 +375,17 @@ traceHeaders  {"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b71692033
 
 ### Retention
 
-Every hour `events.EventRetention` deletes what is older than `events.retention` (7 days):
+Every hour `events.EventRetention` trims dead-letter entries older than `EVENTS_RETENTION`
+(7 days), using `XTRIM MINID`.
 
-- the entries of `snippets.out` and `snippets.dead` (`XTRIM MINID`). By age, not by length, so a
-  consumer that fell behind loses nothing newer than the retention.
-- the ids in `processed_message`: a message that old is no longer in its stream, so it can't come
-  again.
+Outbound history is retained by default: permissions reconstructs snippet ownership from
+`snippets.out`. Enable `EVENTS_TRIM_OUTBOUND=true` only after a snapshot or resync mechanism exists
+for every consumer. An established consumer can also lose events if its outage exceeds retention.
 
-Each service trims only the streams it publishes to: `printscript.out` and `permissions.out` are
-trimmed by their producers, which should keep their messages no longer than this retention.
-
-A service that creates its consumer group on `snippets.out` from `0-0` to rebuild its state from
-history (permissions, for snippet owners) only sees the last `events.retention` of it.
+Deduplication ids are retained by default because this service cannot infer how long other
+producers allow replay. Set `EVENTS_PROCESSED_ID_RETENTION` only after agreeing on a maximum replay
+window with every inbound producer, including dead-letter replay. Internal requests are retained
+until a separate policy can safely account for pending work.
 
 ## Bucket
 

@@ -7,6 +7,7 @@ public record SnippetDetails(Snippet snippet, String content, List<LintViolation
   public SnippetDetails(Snippet snippet, String content) {
     this(snippet, content, snippet.getLintViolations());
   }
+
   public SnippetDetails {
     lintViolations = List.copyOf(lintViolations);
   }

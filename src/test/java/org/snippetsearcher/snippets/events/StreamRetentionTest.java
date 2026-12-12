@@ -12,6 +12,8 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.data.domain.Range;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.connection.stream.MapRecord;
@@ -84,6 +86,18 @@ class StreamRetentionTest {
     assertThat(retention().trimStream(OUT, NOW)).isZero();
   }
 
+  @Test
+  void keepsOwnershipHistoryByDefault() {
+    String old = add(OUT, NOW.minus(Duration.ofDays(30)));
+    new EventRetention(
+            redis,
+            mock(JdbcTemplate.class),
+            OutboxTraceHeadersTest.defaultProperties(),
+            Clock.fixed(NOW, ZoneOffset.UTC))
+        .trim();
+    assertThat(ids(OUT)).containsExactly(old);
+  }
+
   /** Adds an entry with the id Redis would have given it at {@code at}. */
   private String add(String stream, Instant at) {
     RecordId id =
@@ -108,7 +122,8 @@ class StreamRetentionTest {
     return new EventRetention(
         redis,
         mock(JdbcTemplate.class),
-        OutboxTraceHeadersTest.defaultProperties(),
+        new Binder(new MapConfigurationPropertySource(Map.of("events.trim-outbound", "true")))
+            .bindOrCreate("events", EventProperties.class),
         Clock.fixed(NOW, ZoneOffset.UTC));
   }
 }
