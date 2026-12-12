@@ -25,12 +25,17 @@ public class SnippetMessageService {
   private final SnippetRepository snippets;
   private final SnippetContentStore contents;
   private final EventPublisher events;
+  private final TestRunRequester tests;
 
   public SnippetMessageService(
-      SnippetRepository snippets, SnippetContentStore contents, EventPublisher events) {
+      SnippetRepository snippets,
+      SnippetContentStore contents,
+      EventPublisher events,
+      TestRunRequester tests) {
     this.snippets = snippets;
     this.contents = contents;
     this.events = events;
+    this.tests = tests;
   }
 
   public void applyLint(SnippetMessages.LintResult result) {
@@ -141,8 +146,8 @@ public class SnippetMessageService {
 
   /**
    * A new version of the language library was released. Its version covers every module, so it may
-   * have changed the linter or the formatter: every snippet of the language is linted and formatted
-   * again.
+   * have changed the linter, the formatter or the interpreter: every snippet of the language is
+   * linted and formatted again, and its tests are run again (US 16).
    */
   public void revalidateLanguage(SnippetMessages.LanguageReleased release) {
     snippets
@@ -154,6 +159,7 @@ public class SnippetMessageService {
                         content -> {
                           publishLint(snippet, content);
                           publishFormat(snippet, content);
+                          tests.requestTestRun(snippet);
                         }));
   }
 

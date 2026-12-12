@@ -21,7 +21,8 @@ import org.springframework.transaction.annotation.Transactional;
  * Snippet lifecycle: create, read, update, delete and download.
  *
  * <p>Validation is the only call to the language service the user waits for: an invalid snippet is
- * never saved. Lint and format happen afterwards, through events.
+ * never saved. Lint, format and the snippet's tests (US 16) run afterwards, through events: the
+ * update never waits for them.
  */
 @Service
 @Transactional
@@ -35,18 +36,21 @@ public class SnippetService {
   private final SnippetContentStore contents;
   private final LanguageRegistry languages;
   private final EventPublisher events;
+  private final TestRunRequester tests;
 
   public SnippetService(
       SnippetRepository snippets,
       SnippetAccessGuard guard,
       SnippetContentStore contents,
       LanguageRegistry languages,
-      EventPublisher events) {
+      EventPublisher events,
+      TestRunRequester tests) {
     this.snippets = snippets;
     this.guard = guard;
     this.contents = contents;
     this.languages = languages;
     this.events = events;
+    this.tests = tests;
   }
 
   public SnippetDetails create(String userId, SnippetMetadata metadata, String content) {
@@ -73,6 +77,7 @@ public class SnippetService {
       contents.save(snippetId, content);
     }
     events.publish(SnippetMessages.SNIPPET_SAVED, snippetSaved(saved, content));
+    tests.requestTestRun(saved);
     return new SnippetDetails(saved, content);
   }
 
