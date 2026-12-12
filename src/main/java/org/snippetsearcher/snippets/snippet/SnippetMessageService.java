@@ -52,9 +52,9 @@ public class SnippetMessageService {
 
   /**
    * A language service formatted a snippet. If the result answers the current format request, the
-   * snippet points to it and the previous formatted version is deleted; otherwise it is discarded
-   * and, if it was written to the bucket, deleted too. Results that still carry the content inline
-   * are stored under the key of their revision.
+   * snippet points to it and the previous formatted version is deleted once that commits; otherwise
+   * it is discarded and, if it was written to the bucket, deleted too. Results that still carry the
+   * content inline are stored under the key of their revision.
    *
    * @throws UnprocessableMessageException if the result has neither key nor content, or its key is
    *     not the one this service handed out for that revision
@@ -82,7 +82,7 @@ public class SnippetMessageService {
       contents.saveFormatted(key, result.content());
     }
     if (previous != null && !previous.equals(key.key())) {
-      contents.deleteFormatted(previous);
+      contents.deleteFormattedAfterCommit(previous);
     }
   }
 
@@ -184,7 +184,7 @@ public class SnippetMessageService {
    * the bucket is down the exception propagates and the whole message is retried later.
    */
   private Optional<String> contentOf(Snippet snippet) {
-    Optional<String> content = contents.find(snippet.getId());
+    Optional<String> content = contents.find(snippet.getId(), snippet.getContentRevision());
     if (content.isEmpty()) {
       LOGGER.warn("Skipping snippet {}: its content is missing from the bucket", snippet.getId());
     }
@@ -199,7 +199,7 @@ public class SnippetMessageService {
         snippet.getLanguage(),
         snippet.getVersion(),
         content,
-        contents.contentKey(snippet.getId()),
+        contents.contentKey(snippet.getId(), snippet.getContentRevision()),
         formattedKey,
         revision);
   }

@@ -15,6 +15,7 @@ import org.snippetsearcher.snippets.EventsProbe;
 import org.snippetsearcher.snippets.FakeLanguageRegistry;
 import org.snippetsearcher.snippets.events.UnprocessableMessageException;
 import org.snippetsearcher.snippets.language.LanguageClient;
+import org.snippetsearcher.snippets.storage.ObjectStorage;
 import org.snippetsearcher.snippets.storage.SnippetContentStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -39,6 +40,7 @@ class SnippetMessagesTest {
   @Autowired private SnippetService service;
   @Autowired private SnippetRepository snippets;
   @Autowired private SnippetContentStore contents;
+  @Autowired private ObjectStorage storage;
   @Autowired private EventsProbe events;
   @MockitoBean private LanguageClient printScript;
 
@@ -68,7 +70,7 @@ class SnippetMessagesTest {
     assertThat(request.get("content").asString()).isEqualTo(CODE);
     String snippetId = request.get("snippetId").asString();
     assertThat(request.get("contentKey").get("container").asString()).isEqualTo(BUCKET);
-    assertThat(request.get("contentKey").get("key").asString()).isEqualTo(snippetId);
+    assertThat(request.get("contentKey").get("key").asString()).isEqualTo(snippetId + ".1");
     assertThat(request.has("formattedKey")).isFalse();
     assertThat(snippets.findById(first).orElseThrow().getCompliance())
         .isEqualTo(ComplianceStatus.PENDING);
@@ -84,7 +86,7 @@ class SnippetMessagesTest {
     JsonNode request = events.last(SnippetMessages.SNIPPET_NEEDS_FORMAT);
     assertThat(request.get("snippetId").asString()).isEqualTo(id.toString());
     assertThat(request.get("revision").asLong()).isEqualTo(2);
-    assertThat(request.get("contentKey").get("key").asString()).isEqualTo(id.toString());
+    assertThat(request.get("contentKey").get("key").asString()).isEqualTo(id + ".1");
     assertThat(request.get("formattedKey").get("container").asString()).isEqualTo(BUCKET);
     assertThat(request.get("formattedKey").get("key").asString()).isEqualTo(id + ".formatted.2");
   }
@@ -108,7 +110,7 @@ class SnippetMessagesTest {
       JsonNode request = format.payload();
       String snippetId = request.get("snippetId").asString();
       assertThat(request.get("revision").asLong()).isEqualTo(2);
-      assertThat(request.get("contentKey").get("key").asString()).isEqualTo(snippetId);
+      assertThat(request.get("contentKey").get("key").asString()).isEqualTo(snippetId + ".1");
       assertThat(request.get("formattedKey").get("container").asString()).isEqualTo(BUCKET);
       assertThat(request.get("formattedKey").get("key").asString())
           .isEqualTo(snippetId + ".formatted.2");
@@ -124,7 +126,7 @@ class SnippetMessagesTest {
         snippets.save(
             new Snippet(
                 UUID.randomUUID(), ANA, new SnippetMetadata("hello", null, "python", "3.12")));
-    contents.save(other.getId(), "print('hello')");
+    contents.save(other.getId(), 0, "print('hello')");
 
     events.receive(
         SnippetMessages.PARSER_RELEASED, Map.of("language", "printscript", "version", "1.2"));
@@ -137,7 +139,7 @@ class SnippetMessagesTest {
   void newParserVersionSkipsSnippetsWhoseContentIsMissing() {
     UUID broken = create(ANA);
     UUID healthy = create(BETO);
-    contents.delete(broken, null);
+    storage.delete(BUCKET, broken + ".1");
 
     events.receive(
         SnippetMessages.PARSER_RELEASED, Map.of("language", "printscript", "version", "1.2"));
@@ -155,7 +157,7 @@ class SnippetMessagesTest {
   void skipsSnippetsWhoseContentIsMissing() {
     UUID broken = create(ANA);
     UUID healthy = create(ANA);
-    contents.delete(broken, null);
+    storage.delete(BUCKET, broken + ".1");
 
     events.receive(
         SnippetMessages.LINT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));

@@ -22,7 +22,7 @@ import org.hibernate.annotations.UpdateTimestamp;
 import org.hibernate.type.SqlTypes;
 
 /**
- * Snippet metadata. The source code lives in the bucket under the snippet id (see {@code
+ * Snippet metadata. The source code lives in the bucket, one key per content revision (see {@code
  * SnippetContentStore}). The users it was shared with are a local copy of what the permissions
  * service announces, so reading a snippet never needs another service.
  *
@@ -60,6 +60,13 @@ public class Snippet {
   @CollectionTable(name = "snippet_lint_violation", joinColumns = @JoinColumn(name = "snippet_id"))
   @OrderColumn(name = "idx")
   private List<LintViolation> lintViolations = new ArrayList<>();
+
+  /**
+   * Revision of the current content: where it is in the bucket. 0 is the key used before content
+   * had revisions.
+   */
+  @Column(name = "content_revision", nullable = false)
+  private long contentRevision;
 
   /** Revision of the last lint request; only its result is accepted. */
   @Column(name = "lint_revision", nullable = false)
@@ -103,6 +110,15 @@ public class Snippet {
     this.description = metadata.description();
     this.language = metadata.language();
     this.version = metadata.version();
+  }
+
+  /**
+   * New content will be stored: returns the revision whose key it goes to. Call {@link
+   * #contentChanged} too.
+   */
+  public long replaceContent() {
+    contentRevision++;
+    return contentRevision;
   }
 
   /** The content, language or version changed: previous lint and format results no longer apply. */
@@ -200,6 +216,10 @@ public class Snippet {
 
   public List<LintViolation> getLintViolations() {
     return List.copyOf(lintViolations);
+  }
+
+  public long getContentRevision() {
+    return contentRevision;
   }
 
   public long getLintRevision() {

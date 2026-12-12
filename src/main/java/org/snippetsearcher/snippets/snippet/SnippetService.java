@@ -51,9 +51,10 @@ public class SnippetService {
 
   public SnippetDetails create(String userId, SnippetMetadata metadata, String content) {
     Snippet snippet = new Snippet(UUID.randomUUID(), userId, requireValid(metadata, content));
+    long revision = snippet.replaceContent();
     snippet.contentChanged();
     Snippet saved = snippets.save(snippet);
-    contents.save(saved.getId(), content);
+    contents.save(saved.getId(), revision, content);
     events.publish(SnippetMessages.SNIPPET_SAVED, snippetSaved(saved, content));
     return new SnippetDetails(saved, content);
   }
@@ -61,17 +62,20 @@ public class SnippetService {
   public SnippetDetails update(String userId, UUID snippetId, SnippetChanges changes) {
     Snippet snippet = guard.requireOwned(snippetId, userId);
     SnippetMetadata metadata = snippet.metadata().apply(changes);
-    String content = changes.content() == null ? contents.load(snippetId) : changes.content();
+    long previousRevision = snippet.getContentRevision();
+    String content =
+        changes.content() == null ? contents.load(snippetId, previousRevision) : changes.content();
     if (!changes.affectsAnalysis()) {
       snippet.describe(metadata);
       return new SnippetDetails(snippets.save(snippet), content);
     }
     snippet.describe(requireValid(metadata, content));
+    if (changes.content() != null) {
+      long revision = snippet.replaceContent();
+      contents.replace(snippetId, previousRevision, revision, content);
+    }
     snippet.contentChanged();
     Snippet saved = snippets.save(snippet);
-    if (changes.content() != null) {
-      contents.save(snippetId, content);
-    }
     events.publish(SnippetMessages.SNIPPET_SAVED, snippetSaved(saved, content));
     return new SnippetDetails(saved, content);
   }
@@ -79,7 +83,7 @@ public class SnippetService {
   @Transactional(readOnly = true)
   public SnippetDetails get(String userId, UUID snippetId) {
     Snippet snippet = guard.requireReadable(snippetId, userId);
-    return new SnippetDetails(snippet, contents.load(snippetId));
+    return new SnippetDetails(snippet, contents.load(snippetId, snippet.getContentRevision()));
   }
 
   @Transactional(readOnly = true)
@@ -97,7 +101,7 @@ public class SnippetService {
   public void delete(String userId, UUID snippetId) {
     Snippet snippet = guard.requireOwned(snippetId, userId);
     snippets.delete(snippet);
-    contents.delete(snippetId, snippet.getFormattedKey());
+    contents.delete(snippetId, snippet.getContentRevision(), snippet.getFormattedKey());
     events.publish(
         SnippetMessages.SNIPPET_DELETED,
         new SnippetMessages.SnippetDeleted(snippetId, snippet.getOwnerId()));
@@ -113,7 +117,7 @@ public class SnippetService {
     Snippet snippet = guard.requireReadable(snippetId, userId);
     String content;
     if (!formatted) {
-      content = contents.load(snippetId);
+      content = contents.load(snippetId, snippet.getContentRevision());
     } else if (snippet.hasFormattedVersion()) {
       content = contents.loadFormatted(snippetId, snippet.getFormattedKey());
     } else {
@@ -131,7 +135,7 @@ public class SnippetService {
         snippet.getLanguage(),
         snippet.getVersion(),
         content,
-        contents.contentKey(snippet.getId()),
+        contents.contentKey(snippet.getId(), snippet.getContentRevision()),
         contents.formattedKey(snippet.getId(), snippet.getFormatRevision()),
         snippet.getLintRevision(),
         snippet.getFormatRevision());

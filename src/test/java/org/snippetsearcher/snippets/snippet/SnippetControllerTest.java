@@ -87,7 +87,7 @@ class SnippetControllerTest {
     assertThat(saved.get("version").asString()).isEqualTo("1.1");
     assertThat(saved.get("content").asString()).isEqualTo(CODE);
     assertThat(saved.get("contentKey").get("container").asString()).isEqualTo("snippets");
-    assertThat(saved.get("contentKey").get("key").asString()).isEqualTo(id.toString());
+    assertThat(saved.get("contentKey").get("key").asString()).isEqualTo(id + ".1");
     assertThat(saved.get("formattedKey").get("container").asString()).isEqualTo("snippets");
     assertThat(saved.get("formattedKey").get("key").asString()).isEqualTo(id + ".formatted.1");
     assertThat(saved.get("lintRevision").asLong()).isEqualTo(1);
