@@ -9,7 +9,7 @@ services it reacts to publish what happens to them, with its own consumer group 
 | Talks to | How | What for | Port in this repo |
 |----------|-----|----------|-------------------|
 | Auth0 | JWT validation | Authenticates users | Spring resource server |
-| Language service (one per language) | HTTP, synchronous | Validate a snippet before saving it | `language.LanguageClient` |
+| Language service (one per language) | HTTP, synchronous | Validate a snippet before saving it; run a test (US 9) | `language.LanguageClient` |
 | Bucket (the course's asset service) | HTTP, synchronous | Store the source code | `storage.ObjectStorage` |
 | Redis Streams: publishes to `snippets.out`, reads `printscript.out` and `permissions.out` | Redis Streams | Lint, format, sharing, rule changes | `events.EventPublisher`, `events.MessageHandler` |
 
@@ -17,7 +17,7 @@ services it reacts to publish what happens to them, with its own consumer group 
             Web UI --(Bearer JWT from Auth0)--> snippets
                                                    |-- Postgres (metadata, lint results, shares, tests, outbox)
                                                    |-- Blob Storage: asset service (source code)
-                                                   |-- Language Service: POST /validate (only call the user waits for)
+                                                   |-- Language Service: POST /validate, POST /tests/run/stream (the calls the user waits for)
                                                    |-- publishes to  snippets.out     --> read by printscript, permissions
                                                    `-- consumes from printscript.out, permissions.out (group "snippets")
 ```
@@ -58,6 +58,7 @@ AUTH_ISSUER_URI=https://<tenant>.auth0.com/ AUTH_AUDIENCE=<api-audience> ./gradl
 | `ASSET_SERVICE_URL` | `http://localhost:8081` |
 | `STORAGE_CONTAINER` | `snippets` |
 | `PRINTSCRIPT_SERVICE_URL` | `http://localhost:8082` |
+| `TEST_RUN_TIMEOUT` | `30s`: how long a test run stream stays open, and the most a user's run lock lives |
 | `NEW_RELIC_AGENT_ENABLED` | `false` (Docker image only) |
 | `NEW_RELIC_LICENSE_KEY` | required when the agent is enabled |
 
@@ -128,6 +129,7 @@ Publishing an image doesn't deploy it: nothing pulls it onto the VMs yet (that g
 | PUT | `/snippets/{id}/tests/{testId}` | #8 | owner only |
 | DELETE | `/snippets/{id}/tests/{testId}` | #8 | owner only |
 | GET | `/languages` | - | supported languages: `[{name, extension}]` |
+| POST | `/snippets/{id}/tests/{testId}/run` | #9 | owner and collaborators; `text/event-stream`, see [Running a test](#running-a-test-us-9) |
 
 Sharing (US #7) is not here: the UI asks the permissions service, which announces it with an event.
 
@@ -147,11 +149,44 @@ the user sees the broken rules). The snippet is saved with `compliance: PENDING`
 is published; lint and format results arrive later as messages. Renaming or changing the
 description doesn't validate or analyze again.
 
+## Running a test (US 9)
+
+`POST /snippets/{id}/tests/{testId}/run`, with `Accept: text/event-stream`, runs the test and
+sends what the snippet prints as it prints it, as Server-Sent Events:
+
+```
+event:output
+data:{"line":"N?"}
+
+event:output
+data:{"line":"5"}
+
+event:finished
+data:{"result":"success","outputs":["N?","5"]}
+```
+
+- One `output` per printed line (prompts of `readInput` included), then one `finished` with
+  `{result: "success" | "fail", outputs, error?}`, the same body as printscript's `/tests/run`.
+- If the language service fails mid-run, `event:error` with `{detail}` comes instead of `finished`.
+- Checked before the stream opens, as problem details: `404` if the caller can't read the snippet
+  (owner or shared with them) or the test doesn't exist; `409` if they are already running a test.
+- **One run at a time per user**, across replicas: a Redis key `test-run:<user>` (`SET NX` with
+  `TEST_RUN_TIMEOUT` as TTL, so a replica that dies doesn't lock the user out). It is freed when
+  the run ends, however it ends.
+- The caller's token goes to the language service, as with `/validate`.
+- A browser's `EventSource` only does `GET` and can't send `Authorization`: the UI reads the stream
+  with `fetch` (POST + `Authorization` header) and `response.body`. The reverse proxy must not
+  buffer this route (`proxy_buffering off`) and needs a read timeout above `TEST_RUN_TIMEOUT`.
+- If the user leaves, the run is abandoned and the connection to the language service closed, so
+  the language service stops it at the next `println`.
+
 ## Language service contract (synchronous)
 
 ```
 POST /validate  {content, version}  -> {violations: [{rule, message, line, column}]}   (empty = valid)
                                     -> 400 problem+json                                (unknown version, ...)
+POST /tests/run/stream  {content, version, inputs, expectedOutputs}
+                        -> text/event-stream: output {line} ..., finished {result, outputs, error?}
 ```
 
 To add a language, deploy a service with this contract and register it:
