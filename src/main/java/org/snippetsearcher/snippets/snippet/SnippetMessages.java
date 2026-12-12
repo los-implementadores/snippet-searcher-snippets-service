@@ -1,11 +1,13 @@
 package org.snippetsearcher.snippets.snippet;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.util.List;
 import java.util.UUID;
 import org.snippetsearcher.snippets.language.RuleViolation;
+import org.snippetsearcher.snippets.storage.BlobKey;
 
 /**
  * What this service publishes to its outbound stream, in its own vocabulary, and what it
@@ -52,6 +54,10 @@ public final class SnippetMessages {
   /**
    * Published as {@link #SNIPPET_SAVED}. Lint and format results must echo the revision they
    * answer: results for an older revision are discarded.
+   *
+   * <p>The code goes by reference: {@code contentKey} is where the original is, and {@code
+   * formattedKey} where the language service writes the formatted version of {@code
+   * formatRevision}. {@code content} is still sent while language services move to the keys.
    */
   public record SnippetSaved(
       UUID snippetId,
@@ -59,31 +65,27 @@ public final class SnippetMessages {
       String language,
       String version,
       String content,
+      BlobKey contentKey,
+      BlobKey formattedKey,
       long lintRevision,
-      long formatRevision) {
-
-    static SnippetSaved of(Snippet snippet, String content) {
-      return new SnippetSaved(
-          snippet.getId(),
-          snippet.getOwnerId(),
-          snippet.getLanguage(),
-          snippet.getVersion(),
-          content,
-          snippet.getLintRevision(),
-          snippet.getFormatRevision());
-    }
-  }
+      long formatRevision) {}
 
   /** Published as {@link #SNIPPET_DELETED}. */
   public record SnippetDeleted(UUID snippetId, String ownerId) {}
 
-  /** Published as {@link #SNIPPET_NEEDS_LINT} or {@link #SNIPPET_NEEDS_FORMAT}. */
+  /**
+   * Published as {@link #SNIPPET_NEEDS_LINT} or {@link #SNIPPET_NEEDS_FORMAT}. {@code formattedKey}
+   * is only sent with {@link #SNIPPET_NEEDS_FORMAT}: where to write the formatted version of that
+   * revision. {@code content} is still sent while language services move to the keys.
+   */
   public record AnalysisRequest(
       UUID snippetId,
       String ownerId,
       String language,
       String version,
       String content,
+      BlobKey contentKey,
+      @JsonInclude(JsonInclude.Include.NON_NULL) BlobKey formattedKey,
       long revision) {}
 
   /** Consumed as {@link #LINT_FINISHED}. An empty list of violations means compliant. */
@@ -92,9 +94,16 @@ public final class SnippetMessages {
       @NotNull Long revision,
       @NotNull List<@Valid @NotNull RuleViolation> violations) {}
 
-  /** Consumed as {@link #FORMAT_FINISHED}. */
+  /**
+   * Consumed as {@link #FORMAT_FINISHED}. The language service wrote the formatted version in
+   * {@code formattedKey}, the key it received for that revision. Language services that haven't
+   * moved to the keys yet send {@code content} instead.
+   */
   public record FormatResult(
-      @NotNull UUID snippetId, @NotNull Long revision, @NotNull String content) {}
+      @NotNull UUID snippetId,
+      @NotNull Long revision,
+      @Valid BlobKey formattedKey,
+      String content) {}
 
   /** Consumed as {@link #ACCESS_GRANTED}: the user can now read the snippet and its tests. */
   public record ShareAdded(@NotNull UUID snippetId, @NotBlank String userId) {}

@@ -73,6 +73,10 @@ public class Snippet {
   @Column(name = "formatted_revision")
   private Long formattedRevision;
 
+  /** Key in the bucket of the stored formatted version, if any. */
+  @Column(name = "formatted_key")
+  private String formattedKey;
+
   @ElementCollection
   @CollectionTable(name = "snippet_share", joinColumns = @JoinColumn(name = "snippet_id"))
   @Column(name = "user_id")
@@ -133,18 +137,20 @@ public class Snippet {
   }
 
   /**
-   * Records a format result. Returns false, and changes nothing, if it answers an older request.
+   * Records a format result stored under {@code key}. Returns false, and changes nothing, if it
+   * answers an older request.
    */
-  public boolean applyFormat(long revision) {
+  public boolean applyFormat(long revision, String key) {
     if (revision != formatRevision) {
       return false;
     }
     formattedRevision = revision;
+    formattedKey = key;
     return true;
   }
 
   public boolean hasFormattedVersion() {
-    return formattedRevision != null && formattedRevision == formatRevision;
+    return formattedKey != null && formattedRevision != null && formattedRevision == formatRevision;
   }
 
   /** Returns false if the user is the owner or already had access. */
@@ -202,6 +208,11 @@ public class Snippet {
 
   public long getFormatRevision() {
     return formatRevision;
+  }
+
+  /** Key in the bucket of the last formatted version stored, or null if there is none. */
+  public String getFormattedKey() {
+    return formattedKey;
   }
 
   public Instant getCreatedAt() {

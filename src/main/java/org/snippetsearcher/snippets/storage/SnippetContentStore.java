@@ -7,8 +7,10 @@ import org.snippetsearcher.snippets.shared.DownstreamServiceException;
 import org.springframework.stereotype.Component;
 
 /**
- * Stores snippet source code in the bucket: the original under the snippet id and the formatted
- * version, once the language service produced it, under {@code <id>.formatted}.
+ * Stores snippet source code in the bucket and owns its keys. The original lives under the snippet
+ * id, without a version. Each format request gets its own key, {@code <id>.formatted.<revision>},
+ * where the language service writes the result: a late result for an older revision lands in its
+ * own key and never overwrites a newer one. The snippet remembers which formatted key is current.
  */
 @Component
 public class SnippetContentStore {
@@ -21,6 +23,16 @@ public class SnippetContentStore {
   public SnippetContentStore(ObjectStorage storage, StorageProperties properties) {
     this.storage = storage;
     this.container = properties.container();
+  }
+
+  /** Where the original content of the snippet lives. */
+  public BlobKey contentKey(UUID snippetId) {
+    return new BlobKey(container, snippetId.toString());
+  }
+
+  /** Where the language service writes the formatted version of that format revision. */
+  public BlobKey formattedKey(UUID snippetId, long revision) {
+    return new BlobKey(container, snippetId + FORMATTED_SUFFIX + "." + revision);
   }
 
   public void save(UUID snippetId, String content) {
@@ -36,17 +48,31 @@ public class SnippetContentStore {
     return find(snippetId).orElseThrow(() -> missing("Content", snippetId));
   }
 
-  public void saveFormatted(UUID snippetId, String content) {
-    put(formattedKey(snippetId), content);
+  /**
+   * Stores a formatted version that arrived inline, for language services that still send the
+   * content in {@code format-finished}.
+   */
+  public void saveFormatted(BlobKey key, String content) {
+    put(key.key(), content);
   }
 
-  public String loadFormatted(UUID snippetId) {
-    return get(formattedKey(snippetId)).orElseThrow(() -> missing("Formatted content", snippetId));
+  public String loadFormatted(UUID snippetId, String key) {
+    return get(key).orElseThrow(() -> missing("Formatted content", snippetId));
   }
 
-  public void delete(UUID snippetId) {
+  public void deleteFormatted(String key) {
+    storage.delete(container, key);
+  }
+
+  /**
+   * Deletes the original and the current formatted version, if any. Formatted versions still being
+   * produced are deleted when their result arrives.
+   */
+  public void delete(UUID snippetId, String currentFormattedKey) {
     storage.delete(container, snippetId.toString());
-    storage.delete(container, formattedKey(snippetId));
+    if (currentFormattedKey != null) {
+      storage.delete(container, currentFormattedKey);
+    }
   }
 
   private void put(String key, String content) {
@@ -55,10 +81,6 @@ public class SnippetContentStore {
 
   private Optional<String> get(String key) {
     return storage.get(container, key).map(bytes -> new String(bytes, StandardCharsets.UTF_8));
-  }
-
-  private static String formattedKey(UUID snippetId) {
-    return snippetId + FORMATTED_SUFFIX;
   }
 
   private static DownstreamServiceException missing(String what, UUID snippetId) {

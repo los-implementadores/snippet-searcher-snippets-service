@@ -135,10 +135,19 @@ group each message goes to one replica. This service doesn't know who reads what
 
 | Type | When | Payload |
 |------|------|---------|
-| `snippet-saved` | A snippet is created, or its content, language or version changes | `{snippetId, ownerId, language, version, content, lintRevision, formatRevision}` |
+| `snippet-saved` | A snippet is created, or its content, language or version changes | `{snippetId, ownerId, language, version, content, contentKey, formattedKey, lintRevision, formatRevision}` |
 | `snippet-deleted` | A snippet is deleted | `{snippetId, ownerId}` |
-| `snippet-needs-lint` | The owner's lint rules or the parser changed | `{snippetId, ownerId, language, version, content, revision}` |
-| `snippet-needs-format` | The owner's format rules changed | `{snippetId, ownerId, language, version, content, revision}` |
+| `snippet-needs-lint` | The owner's lint rules or the parser changed | `{snippetId, ownerId, language, version, content, contentKey, revision}` |
+| `snippet-needs-format` | The owner's format rules changed | `{snippetId, ownerId, language, version, content, contentKey, formattedKey, revision}` |
+
+The code goes by reference (claim check): `contentKey` and `formattedKey` are `{container, key}`
+in the bucket. `contentKey` is where the original is (`{container: "snippets", key: "<id>"}`);
+`formattedKey` is where the language service must write the formatted version of that format
+revision (`<id>.formatted.<revision>`). This service owns the bucket and its keys: language
+services use the keys they receive and never build one.
+
+**Transition.** `content` is still sent, so a language service that doesn't read the keys yet keeps
+working. It will be removed once the language services read by key.
 
 Events are written to an outbox table in the same transaction as the change and relayed to Redis
 afterwards: saving never depends on Redis, and an event is published at least once. Consumers must
@@ -150,7 +159,7 @@ deduplicate by `id`. A language service reads every event but only acts on the o
 | Type | Published by | Effect | Payload |
 |------|--------------|--------|---------|
 | `lint-finished` | A language service | Stores compliance and violations | `{snippetId, revision, violations: [{rule, message, line, column}]}` |
-| `format-finished` | A language service | Stores the formatted version in the bucket | `{snippetId, revision, content}` |
+| `format-finished` | A language service | Points the snippet to the formatted version and deletes the previous one | `{snippetId, revision, formattedKey}` (during the transition also `{snippetId, revision, content}`) |
 | `lint-rules-changed` | A language service | Publishes `snippet-needs-lint` for each of the owner's snippets in that language | `{ownerId, language}` |
 | `format-rules-changed` | A language service | Publishes `snippet-needs-format` for each of the owner's snippets in that language | `{ownerId, language}` |
 | `parser-released` | A language service | Publishes `snippet-needs-lint` for every snippet of the language | `{language, version}` |
@@ -163,13 +172,23 @@ Results must echo the `revision` they answer (`lintRevision` or `formatRevision`
 `snippet-saved`, or `revision` from a `snippet-needs-*`). A result for an older revision is
 discarded, so a late answer for old content or old rules never overwrites a newer one.
 
+`format-finished` must carry the `formattedKey` it received for that revision; any other key goes
+to `snippets.dead`. If the revision is the current one, the snippet points to that key and the
+previous formatted version is deleted. If it is older, or the snippet was deleted, the result is
+discarded and that blob is deleted. A `format-finished` with `content` instead of `formattedKey`
+(language services that don't write to the bucket yet) is stored under the key of its revision.
+
 Example of a full flow:
 
 ```
-snippets.out     snippet-saved {snippetId: s1, language: printscript, lintRevision: 1, formatRevision: 1, content: ...}
-  printscript (group "printscript") lints and formats it
+snippets.out     snippet-saved {snippetId: s1, language: printscript, lintRevision: 1, formatRevision: 1,
+                                contentKey: {container: snippets, key: s1},
+                                formattedKey: {container: snippets, key: s1.formatted.1}, content: ...}
+  printscript (group "printscript") reads s1, lints it, formats it and writes s1.formatted.1
 printscript.out  lint-finished {snippetId: s1, revision: 1, violations: []}
   snippets (group "snippets")                                                        => COMPLIANT
+printscript.out  format-finished {snippetId: s1, revision: 1, formattedKey: {container: snippets, key: s1.formatted.1}}
+  snippets (group "snippets")                         => download?formatted=true serves s1.formatted.1
 ```
 
 ### Failures
@@ -186,8 +205,12 @@ printscript.out  lint-finished {snippetId: s1, revision: 1, violations: []}
 ## Bucket
 
 The service only knows `storage.ObjectStorage` (`put`, `get`, `delete`). `AssetServiceObjectStorage`
-implements it with the course's asset service (`/v1/asset/{container}/{key}`); the original is
-stored under the snippet id and the formatted version under `<id>.formatted`.
+implements it with the course's asset service (`/v1/asset/{container}/{key}`). The original is
+stored under the snippet id, without a version. Each format request has its own key,
+`<id>.formatted.<formatRevision>`, and the snippet stores which one is current (`formatted_key`), so
+a late result for an older revision never overwrites a newer one. Deleting a snippet deletes the
+original and the current formatted version; a formatted version still being produced is deleted
+when its result arrives.
 `InMemoryObjectStorage` (`STORAGE_TYPE=in-memory`) is only for tests.
 
 ## Not done yet
@@ -199,3 +222,5 @@ stored under the snippet id and the formatted version under `<id>.formatted`.
 - Several replicas relay the outbox independently, so an event can be published more than once
   (consumers deduplicate by `id`).
 - Streams and `processed_message` are never trimmed.
+- Events still carry `content` and re-emitting `snippet-needs-*` still downloads each snippet's code,
+  until the language services read by key (claim check transition).
