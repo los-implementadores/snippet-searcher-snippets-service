@@ -17,6 +17,7 @@ import org.springframework.data.redis.connection.stream.MapRecord;
 import org.springframework.data.redis.core.StreamOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import tools.jackson.databind.ObjectMapper;
 
@@ -34,6 +35,7 @@ class OutboxTraceHeadersTest {
 
   private final ObjectMapper json = new ObjectMapper();
   private JdbcTemplate jdbc;
+  private DataSourceTransactionManager transactions;
 
   @BeforeEach
   void migrate() {
@@ -46,6 +48,7 @@ class OutboxTraceHeadersTest {
             "");
     Flyway.configure().dataSource(database).load().migrate();
     jdbc = new JdbcTemplate(database);
+    transactions = new DataSourceTransactionManager(database);
   }
 
   @Test
@@ -92,7 +95,7 @@ class OutboxTraceHeadersTest {
     StreamOperations<String, Object, Object> stream = mock(StreamOperations.class);
     when(redis.opsForStream()).thenReturn(stream);
 
-    new OutboxRelay(jdbc, redis, defaultProperties()).relay();
+    new OutboxRelay(jdbc, redis, defaultProperties(), transactions).relay();
 
     ArgumentCaptor<MapRecord<String, String, String>> record =
         ArgumentCaptor.forClass(MapRecord.class);

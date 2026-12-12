@@ -160,7 +160,9 @@ working. It will be removed once the language services read by key.
 
 Events are written to an outbox table in the same transaction as the change and relayed to Redis
 afterwards: saving never depends on Redis, and an event is published at least once. Consumers must
-deduplicate by `id`. A language service reads every event but only acts on the ones whose
+deduplicate by `id`. With several replicas, each relay locks its batch (`FOR UPDATE SKIP LOCKED`),
+so replicas publish different events; events from different batches can arrive out of order. A
+language service reads every event but only acts on the ones whose
 `language` is its own.
 
 ### Consumed from `printscript.out` and `permissions.out`
@@ -252,8 +254,6 @@ when its result arrives.
   course.
 - US #16 (run every test on each update): the language service would need the tests in
   `snippet-saved`, and there is no `tests-result` message yet.
-- Several replicas relay the outbox independently, so an event can be published more than once
-  (consumers deduplicate by `id`).
 - Streams and `processed_message` are never trimmed.
 - Events still carry `content` and re-emitting `snippet-needs-*` still downloads each snippet's code,
   until the language services read by key (claim check transition).
