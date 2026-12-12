@@ -27,6 +27,12 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+  # Every RestClient (language service, asset-service) fails fast instead of waiting forever when
+  # the other side hangs (issue #12).
+  http:
+    clients:
+      connect-timeout: ${HTTP_CONNECT_TIMEOUT:2s}
+      read-timeout: ${HTTP_READ_TIMEOUT:5s}
 
 storage:
   # asset-service: the course's asset service. in-memory: tests only, content is lost on restart.
