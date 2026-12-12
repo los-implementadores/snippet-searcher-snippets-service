@@ -66,9 +66,10 @@ public class SnippetService {
     return writeTx.execute(
         status -> {
           Snippet snippet = new Snippet(UUID.randomUUID(), userId, valid);
+          long revision = snippet.replaceContent();
           snippet.contentChanged();
-          Snippet saved = snippets.save(snippet);
-          contents.save(saved.getId(), content);
+          Snippet saved = snippets.saveAndFlush(snippet);
+          contents.save(saved.getId(), revision, content);
           events.publish(SnippetMessages.SNIPPET_SAVED, snippetSaved(saved, content));
           return new SnippetDetails(saved, content);
         });
@@ -76,35 +77,38 @@ public class SnippetService {
 
   public SnippetDetails update(String userId, UUID snippetId, SnippetChanges changes) {
     Snippet current = readTx.execute(status -> guard.requireOwned(snippetId, userId));
+    long expectedVersion = current.getLockVersion();
+    long previousRevision = current.getContentRevision();
     SnippetMetadata metadata = current.metadata().apply(changes);
-    String content = changes.content() == null ? contents.load(snippetId) : changes.content();
-    if (!changes.affectsAnalysis()) {
-      return writeTx.execute(
-          status -> {
-            Snippet snippet = guard.requireOwned(snippetId, userId);
-            snippet.describe(metadata);
-            return new SnippetDetails(snippets.save(snippet), content);
-          });
-    }
-    SnippetMetadata valid = requireValid(metadata, content);
+    String content = changes.content() == null ? contents.load(snippetId, previousRevision) : changes.content();
+    SnippetMetadata valid = changes.affectsAnalysis() ? requireValid(metadata, content) : metadata;
     return writeTx.execute(
         status -> {
           Snippet snippet = guard.requireOwned(snippetId, userId);
+          if (snippet.getLockVersion() != expectedVersion) {
+            throw new org.springframework.orm.ObjectOptimisticLockingFailureException(Snippet.class, snippetId);
+          }
           snippet.describe(valid);
-          snippet.contentChanged();
+          if (changes.affectsAnalysis()) {
+            snippet.contentChanged();
+          }
+          long revision = changes.content() == null ? previousRevision : snippet.replaceContent();
+          // Lock the database revision before writing a blob with that revision's key.
           Snippet saved = snippets.saveAndFlush(snippet);
           if (changes.content() != null) {
-            contents.save(snippetId, content);
+            contents.replace(snippetId, previousRevision, revision, content);
           }
-          events.publish(SnippetMessages.SNIPPET_SAVED, snippetSaved(saved, content));
+          if (changes.affectsAnalysis()) {
+            events.publish(SnippetMessages.SNIPPET_SAVED, snippetSaved(saved, content));
+          }
           return new SnippetDetails(saved, content);
         });
-
   }
 
   public SnippetDetails get(String userId, UUID snippetId) {
-    Snippet snippet = readTx.execute(status -> guard.requireReadable(snippetId, userId));
-    return new SnippetDetails(snippet, contents.load(snippetId));
+    SnippetDetails snapshot = readTx.execute(status -> new SnippetDetails(guard.requireReadable(snippetId, userId), null));
+    Snippet snippet = snapshot.snippet();
+    return new SnippetDetails(snippet, contents.load(snippetId, snippet.getContentRevision()), snapshot.lintViolations());
   }
 
   @Transactional(readOnly = true)
@@ -123,7 +127,7 @@ public class SnippetService {
   public void delete(String userId, UUID snippetId) {
     Snippet snippet = guard.requireOwned(snippetId, userId);
     snippets.delete(snippet);
-    contents.delete(snippetId, snippet.getFormattedKey());
+    contents.delete(snippetId, snippet.getContentRevision(), snippet.getFormattedKey());
     events.publish(
         SnippetMessages.SNIPPET_DELETED,
         new SnippetMessages.SnippetDeleted(snippetId, snippet.getOwnerId()));
@@ -138,7 +142,7 @@ public class SnippetService {
     Snippet snippet = readTx.execute(status -> guard.requireReadable(snippetId, userId));
     String content;
     if (!formatted) {
-      content = contents.load(snippetId);
+      content = contents.load(snippetId, snippet.getContentRevision());
     } else if (snippet.hasFormattedVersion()) {
       content = contents.loadFormatted(snippetId, snippet.getFormattedKey());
     } else {
@@ -156,7 +160,7 @@ public class SnippetService {
         snippet.getLanguage(),
         snippet.getVersion(),
         content,
-        contents.contentKey(snippet.getId()),
+        contents.contentKey(snippet.getId(), snippet.getContentRevision()),
         contents.formattedKey(snippet.getId(), snippet.getFormatRevision()),
         snippet.getLintRevision(),
         snippet.getFormatRevision());
