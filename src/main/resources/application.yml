@@ -43,6 +43,9 @@ events:
   consumer-group: snippets
   # One name per replica (in Swarm, each container has its own hostname)
   consumer-name: ${HOSTNAME:snippets}
+  # Entries of snippets.out and snippets.dead, and processed ids, older than this are deleted
+  # (hourly). Inbound streams are trimmed by their producers.
+  retention: ${EVENTS_RETENTION:7d}
 
 # Only used to validate snippets before saving them. Lint and format go through events.
 languages:
