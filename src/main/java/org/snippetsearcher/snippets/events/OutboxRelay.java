@@ -12,9 +12,10 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * Moves stored events from the outbox to the outbound stream, oldest first. An event is deleted
- * from the outbox only after Redis accepted it, so a crash in between publishes it twice, never
- * zero times: consumers deduplicate by message id.
+ * Moves stored events from the outbox to the outbound stream (or the internal one, for messages
+ * this service sends to itself), oldest first. An event is deleted from the outbox only after Redis
+ * accepted it, so a crash in between publishes it twice, never zero times: consumers deduplicate by
+ * message id.
  */
 @Component
 @ConditionalOnProperty(name = "events.enabled", havingValue = "true", matchIfMissing = true)
@@ -40,7 +41,10 @@ public class OutboxRelay {
             .opsForStream()
             .add(
                 StreamRecords.newRecord()
-                    .in(properties.outboundStream())
+                    .in(
+                        event.internal()
+                            ? properties.internalStream()
+                            : properties.outboundStream())
                     .ofMap(event.message().toFields()));
         jdbc.update("DELETE FROM outbox_message WHERE position = ?", event.position());
       }
@@ -52,7 +56,7 @@ public class OutboxRelay {
 
   private List<Pending> nextBatch() {
     return jdbc.query(
-        "SELECT position, message_id, type, correlation_id, payload, trace_headers"
+        "SELECT position, message_id, type, correlation_id, payload, trace_headers, internal"
             + " FROM outbox_message"
             + " ORDER BY position LIMIT ?",
         (row, index) ->
@@ -63,9 +67,10 @@ public class OutboxRelay {
                     row.getString("type"),
                     row.getString("correlation_id"),
                     row.getString("payload"),
-                    row.getString("trace_headers"))),
+                    row.getString("trace_headers")),
+                row.getBoolean("internal")),
         properties.batchSize());
   }
 
-  private record Pending(long position, EventMessage message) {}
+  private record Pending(long position, EventMessage message, boolean internal) {}
 }

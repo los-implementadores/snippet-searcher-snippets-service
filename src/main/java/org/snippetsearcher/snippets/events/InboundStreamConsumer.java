@@ -28,9 +28,9 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Consumes the inbound streams (the outbound streams of the services this one reacts to) with this
- * service's consumer group, so each message goes to one of its replicas. Other services read the
- * same streams with their own groups and get every message too.
+ * Consumes the inbound streams (the outbound streams of the services this one reacts to) and this
+ * service's internal stream with this service's consumer group, so each message goes to one of its
+ * replicas. Other services read the same streams with their own groups and get every message too.
  *
  * <p>Each message is a transaction of its own in the APM, joined to the trace of the producer when
  * the entry carries {@code traceHeaders} ({@link TracePropagation}).
@@ -69,7 +69,7 @@ public class InboundStreamConsumer {
 
   @Scheduled(fixedDelayString = "${events.poll-interval-ms:500}")
   public void poll() {
-    for (String stream : properties.inboundStreams()) {
+    for (String stream : properties.consumedStreams()) {
       try {
         if (!streamsWithGroup.contains(stream)) {
           createGroup(stream);

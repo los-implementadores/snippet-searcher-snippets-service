@@ -53,4 +53,13 @@ class SnippetMessageHandlers {
         SnippetMessages.LanguageReleased.class,
         service::revalidateLanguage);
   }
+
+  @Bean
+  MessageHandler<SnippetMessages.ReanalysisRequest> reanalysisRequestedHandler(
+      SnippetMessageService service) {
+    return MessageHandler.of(
+        SnippetMessages.SNIPPET_REANALYSIS_REQUESTED,
+        SnippetMessages.ReanalysisRequest.class,
+        service::reanalyze);
+  }
 }

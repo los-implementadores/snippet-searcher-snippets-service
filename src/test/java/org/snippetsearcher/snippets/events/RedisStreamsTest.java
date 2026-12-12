@@ -3,6 +3,7 @@ package org.snippetsearcher.snippets.events;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
@@ -12,6 +13,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.snippetsearcher.snippets.FakeLanguageRegistry;
@@ -21,6 +23,7 @@ import org.snippetsearcher.snippets.snippet.SnippetMessages;
 import org.snippetsearcher.snippets.snippet.SnippetMetadata;
 import org.snippetsearcher.snippets.snippet.SnippetRepository;
 import org.snippetsearcher.snippets.snippet.SnippetService;
+import org.snippetsearcher.snippets.storage.SnippetContentStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -35,6 +38,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -64,6 +68,7 @@ class RedisStreamsTest {
   private static final String IN = "printscript.out";
   private static final String OTHER_IN = "permissions.out";
   private static final String DEAD = "snippets.dead";
+  private static final String INTERNAL = "snippets.internal";
   private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
   @Container
@@ -77,6 +82,7 @@ class RedisStreamsTest {
   @Autowired private JdbcTemplate jdbc;
   @Autowired private TracePropagation tracing;
   @MockitoBean private LanguageClient printScript;
+  @MockitoSpyBean private SnippetContentStore contents;
 
   @BeforeEach
   void languageAcceptsEverything() {
@@ -179,6 +185,56 @@ class RedisStreamsTest {
                           assertThat(entry.get("sourceStream")).isEqualTo(IN);
                         }));
     await().atMost(TIMEOUT).untilAsserted(() -> assertThat(pendingCount()).isZero());
+  }
+
+  /**
+   * Issue #13: one snippet that keeps failing doesn't hold back the rest of a bulk reprocessing.
+   */
+  @Test
+  void bulkReprocessingDeadLettersOnlyTheSnippetThatKeepsFailing() {
+    String owner = "auth0|redis-" + UUID.randomUUID();
+    List<UUID> ids =
+        Stream.of("healthy", "failing")
+            .map(
+                name ->
+                    service
+                        .create(
+                            owner,
+                            new SnippetMetadata(name, null, "printscript", "1.1"),
+                            "println(1);")
+                        .snippet()
+                        .getId())
+            .toList();
+    UUID healthy = ids.get(0);
+    UUID failing = ids.get(1);
+    doThrow(new IllegalStateException("bucket unavailable")).when(contents).find(failing);
+
+    send(
+        SnippetMessages.LINT_RULES_CHANGED,
+        "{\"ownerId\":\"" + owner + "\",\"language\":\"printscript\"}");
+
+    await()
+        .atMost(TIMEOUT)
+        .untilAsserted(
+            () -> {
+              assertThat(entries(OUT))
+                  .anySatisfy(
+                      entry -> {
+                        assertThat(entry.get("type")).isEqualTo(SnippetMessages.SNIPPET_NEEDS_LINT);
+                        assertThat(entry.get("payload")).contains(healthy.toString());
+                      });
+              assertThat(entries(DEAD))
+                  .anySatisfy(
+                      entry -> {
+                        assertThat(entry.get("type"))
+                            .isEqualTo(SnippetMessages.SNIPPET_REANALYSIS_REQUESTED);
+                        assertThat(entry.get("payload")).contains(failing.toString());
+                        assertThat(entry.get("sourceStream")).isEqualTo(INTERNAL);
+                        assertThat(entry.get("error")).contains("Failed 2 times");
+                      });
+            });
+    assertThat(entries(DEAD))
+        .noneSatisfy(entry -> assertThat(entry.get("payload")).contains(healthy.toString()));
   }
 
   @Test
