@@ -68,7 +68,9 @@ public class SnippetService {
     }
     snippet.describe(requireValid(metadata, content));
     snippet.contentChanged();
-    Snippet saved = snippets.save(snippet);
+    // Flushed before touching the bucket: if another transaction changed the snippet first, this
+    // fails here (409) and the content it committed is not overwritten.
+    Snippet saved = snippets.saveAndFlush(snippet);
     if (changes.content() != null) {
       contents.save(snippetId, content);
     }
