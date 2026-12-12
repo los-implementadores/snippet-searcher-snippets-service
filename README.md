@@ -102,7 +102,8 @@ Publishing an image doesn't deploy it: nothing pulls it onto the VMs yet (that g
 
 ## Authentication and authorization
 
-- Every endpoint except `/actuator/health` requires `Authorization: Bearer <jwt>`.
+- Every endpoint except `/actuator/health` requires `Authorization: Bearer <jwt>`. The WebSocket of
+  `/snippets/{id}/run` gets the token in its first message instead (see [Interactive run](#interactive-run-us-10)).
 - The user id is the token `sub` claim.
 - **Owner**: stored on the snippet (`owner_id`). Full access.
 - **Collaborator**: a user the snippet was shared with. Sharing happens in the permissions service,
@@ -130,6 +131,8 @@ Publishing an image doesn't deploy it: nothing pulls it onto the VMs yet (that g
 | DELETE | `/snippets/{id}/tests/{testId}` | #8 | owner only |
 | GET | `/languages` | - | supported languages: `[{name, extension}]` |
 | POST | `/snippets/{id}/tests/{testId}/run` | #9 | owner and collaborators; `text/event-stream`, see [Running a test](#running-a-test-us-9) |
+
+| WS | `/snippets/{id}/run` | #10 | interactive run, see [below](#interactive-run-us-10); owner and collaborators |
 
 Sharing (US #7) is not here: the UI asks the permissions service, which announces it with an event.
 
@@ -180,6 +183,42 @@ data:{"result":"success","outputs":["N?","5"]}
 - If the user leaves, the run is abandoned and the connection to the language service closed, so
   the language service stops it at the next `println`.
 
+### Interactive run (US #10)
+
+`WS /snippets/{id}/run` runs the snippet while the user types its inputs. A browser cannot send
+`Authorization` in a WebSocket handshake, so the handshake goes through without a token and the
+first message carries it (never a query param, which would end up in the proxy's logs):
+
+```
+browser -> {"type": "auth", "token": "<jwt>"}          first, within 10 s
+server  -> {"type": "output", "line": "N?"}
+server  -> {"type": "input-requested", "prompt": "N?"}
+browser -> {"type": "input", "value": "4"}
+server  -> {"type": "output", "line": "8"}
+server  -> {"type": "finished", "result": "success"}   or "error" with {rule, message, line, column}
+```
+
+After `auth` it checks the user can read the snippet (like `GET /snippets/{id}`), loads its code and
+opens `WS /run` in the language service, forwarding the token. Then it only relays: the language
+service's messages go to the browser untouched, and the browser's `input`s go to the language
+service. Closing either side closes the other, so a user who closes the tab stops the run.
+
+The prompt of `readInput` arrives as an `output` too (as on a console); `input-requested` is the cue
+to enable the input box. Limits are the language service's (`EXECUTION_TIMEOUT`,
+`EXECUTION_MAX_OUTPUTS`, and `EXECUTION_INPUT_TIMEOUT` for each input), reported as an `error` in
+`finished`.
+
+| Close code | When |
+|------------|------|
+| `1000` | after `finished` |
+| `4401` | no `auth` within 10 s, or an invalid token |
+| `4404` | the snippet does not exist or the user cannot read it |
+| `1007` | a message out of protocol (bad JSON, `input` before `auth`...) |
+| `1011` | the language service cannot be reached or closed the run abnormally |
+
+Any origin may connect: the token travels inside the socket, never in a cookie, so another site
+cannot open a run for a user.
+
 ## Language service contract (synchronous)
 
 ```
@@ -187,7 +226,12 @@ POST /validate  {content, version}  -> {violations: [{rule, message, line, colum
                                     -> 400 problem+json                                (unknown version, ...)
 POST /tests/run/stream  {content, version, inputs, expectedOutputs}
                         -> text/event-stream: output {line} ..., finished {result, outputs, error?}
+
+WS   /run       start {content, version, env}, input {value}  <-  output, input-requested, finished
 ```
+
+`WS /run` is the interactive run (US #10): this service connects to `ws://<url>/run` (`wss` for an
+`https` url) with the user's bearer token in the handshake.
 
 To add a language, deploy a service with this contract and register it:
 
@@ -339,8 +383,7 @@ when its result arrives.
 
 ## Not done yet
 
-- US #9 and #10 (running a test or a snippet while watching its output) are covered later in the
-  course.
+- US #9 (running a test while watching its output) is covered later in the course.
 - US #16 (run every test on each update): the language service would need the tests in
   `snippet-saved`, and there is no `tests-result` message yet.
 - The length of the streams and the lag of the consumers are not measured yet (#16).
