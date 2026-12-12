@@ -1,12 +1,12 @@
 package org.snippetsearcher.snippets.events;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * The {@code traceHeaders} field of a stream entry: a JSON object of text values, written as is to
@@ -26,7 +26,7 @@ final class TraceHeaders {
     }
     try {
       return json.writeValueAsString(headers);
-    } catch (JsonProcessingException e) {
+    } catch (JacksonException e) {
       LOGGER.warn("Trace headers cannot be serialized, the event goes without them", e);
       return null;
     }
@@ -40,7 +40,7 @@ final class TraceHeaders {
     JsonNode node;
     try {
       node = json.readTree(field);
-    } catch (JsonProcessingException e) {
+    } catch (JacksonException e) {
       LOGGER.warn("Ignoring trace headers that are not valid JSON: {}", e.getOriginalMessage());
       return Map.of();
     }
@@ -52,8 +52,8 @@ final class TraceHeaders {
     node.properties()
         .forEach(
             entry -> {
-              if (entry.getValue().isTextual()) {
-                headers.put(entry.getKey(), entry.getValue().asText());
+              if (entry.getValue().isString()) {
+                headers.put(entry.getKey(), entry.getValue().asString());
               }
             });
     return headers;
