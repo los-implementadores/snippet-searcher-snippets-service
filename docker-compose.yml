@@ -58,6 +58,8 @@ services:
       REDIS_HOST: redis
       ASSET_SERVICE_URL: http://asset-service:8080
       PRINTSCRIPT_SERVICE_URL: ${PRINTSCRIPT_SERVICE_URL:-http://printscript:8080}
+      NEW_RELIC_AGENT_ENABLED: ${NEW_RELIC_AGENT_ENABLED:-false}
+      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}
     ports:
       - "8080:8080"
 

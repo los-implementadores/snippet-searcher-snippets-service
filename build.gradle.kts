@@ -20,6 +20,16 @@ repositories {
     mavenCentral()
 }
 
+val newRelicVersion = "9.5.0"
+
+// New Relic agent: resolved by Gradle but kept off the classpath. The Dockerfile attaches it with
+// -javaagent (see copyNewRelic).
+val newRelic: Configuration by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+
 dependencies {
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
     implementation("org.springframework.boot:spring-boot-starter-restclient")
@@ -33,6 +43,9 @@ dependencies {
     implementation("org.flywaydb:flyway-database-postgresql")
     runtimeOnly("org.postgresql:postgresql")
 
+    // Distributed tracing across Redis Streams (issue #9). Without the agent every call is a no-op.
+    implementation("com.newrelic.agent.java:newrelic-api:$newRelicVersion")
+
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
     testImplementation("org.springframework.boot:spring-boot-starter-restclient-test")
@@ -42,6 +55,8 @@ dependencies {
     testImplementation("org.awaitility:awaitility")
     testRuntimeOnly("com.h2database:h2")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+
+    newRelic("com.newrelic.agent.java:newrelic-agent:$newRelicVersion")
 }
 
 checkstyle {
@@ -67,6 +82,20 @@ spotless {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+}
+
+// Puts the agent and its config side by side in build/newrelic: the agent reads newrelic.yml from
+// the directory of newrelic.jar.
+val copyNewRelic by tasks.registering(Sync::class) {
+    description = "Copies the New Relic agent and its config to build/newrelic."
+    group = "build"
+    from(newRelic) {
+        rename { "newrelic.jar" }
+    }
+    from("newrelic") {
+        include("newrelic.yml")
+    }
+    into(layout.buildDirectory.dir("newrelic"))
 }
 
 tasks.register<Copy>("installGitHooks") {

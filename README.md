@@ -57,6 +57,14 @@ AUTH_ISSUER_URI=https://<tenant>.auth0.com/ AUTH_AUDIENCE=<api-audience> ./gradl
 | `ASSET_SERVICE_URL` | `http://localhost:8081` |
 | `STORAGE_CONTAINER` | `snippets` |
 | `PRINTSCRIPT_SERVICE_URL` | `http://localhost:8082` |
+| `NEW_RELIC_AGENT_ENABLED` | `false` (Docker image only) |
+| `NEW_RELIC_LICENSE_KEY` | required when the agent is enabled |
+
+The Docker image runs with the New Relic Java agent (`-javaagent`, version in `build.gradle.kts`,
+config in `newrelic/newrelic.yml`, app name `snippets`). It stays off until
+`NEW_RELIC_AGENT_ENABLED=true` and `NEW_RELIC_LICENSE_KEY` are set; any other agent setting can be
+overridden with `NEW_RELIC_<SETTING>`. `./gradlew copyNewRelic` leaves the agent and its config in
+`build/newrelic`.
 
 ## Authentication and authorization
 
@@ -126,7 +134,8 @@ languages:
 ## Events contract (asynchronous)
 
 Every stream entry has four fields: `id` (unique per message; a message sent again keeps its id),
-`type`, `correlationId` and `payload` (JSON). Each service publishes to its own `<service>.out`
+`type`, `correlationId` and `payload` (JSON), and an optional fifth, `traceHeaders` (see
+[Distributed trace](#distributed-trace)). Each service publishes to its own `<service>.out`
 stream, naming what happened to it in its own vocabulary. Every service that reacts to those
 events reads that stream with its own consumer group: each group gets every message, and inside a
 group each message goes to one replica. This service doesn't know who reads what it publishes.
@@ -190,6 +199,30 @@ printscript.out  lint-finished {snippetId: s1, revision: 1, violations: []}
 printscript.out  format-finished {snippetId: s1, revision: 1, formattedKey: {container: snippets, key: s1.formatted.1}}
   snippets (group "snippets")                         => download?formatted=true serves s1.formatted.1
 ```
+
+### Distributed trace
+
+So that saving a snippet shows up in New Relic as one trace (the request here, the lint in the
+language service, and the `lint-finished` consumed back here), each entry can carry `traceHeaders`:
+a JSON object, as text, with the distributed tracing headers (`traceparent`, `tracestate`,
+`newrelic`) of the transaction that published it. printscript-service does the same.
+
+```
+traceHeaders  {"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","tracestate":"...","newrelic":"..."}
+```
+
+- **Publishing.** The headers are taken in `OutboxEventPublisher.publish`, inside the transaction
+  of the request or handler that causes the event, and stored in the outbox (`trace_headers`).
+  `OutboxRelay` runs later on another thread, outside that transaction, and only copies them.
+- **Consuming.** Each message is processed in a New Relic transaction of its own, named
+  `Message/<type>`, that accepts the entry's headers before dispatching. The agent does not
+  instrument `@Scheduled`, so the poll itself has no transaction.
+- **Optional both ways.** Without an agent (tests, local runs, `NEW_RELIC_AGENT_ENABLED=false`)
+  no headers are written. An entry without `traceHeaders`, or with something that isn't a JSON
+  object, is processed as before, in a new trace.
+
+`events.TracePropagation` is the port; `observability.NewRelicTracePropagation` implements it with
+`newrelic-api`.
 
 ### Failures
 

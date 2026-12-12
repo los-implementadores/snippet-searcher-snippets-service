@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.snippetsearcher.snippets.FakeLanguageRegistry;
@@ -26,6 +27,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
 import org.springframework.data.domain.Range;
 import org.springframework.data.redis.connection.stream.MapRecord;
 import org.springframework.data.redis.connection.stream.StreamRecords;
@@ -49,7 +51,11 @@ import org.testcontainers.utility.DockerImageName;
       "events.max-deliveries=2",
       "events.consumer-name=test"
     })
-@Import({FakeLanguageRegistry.class, RedisStreamsTest.FailingHandler.class})
+@Import({
+  FakeLanguageRegistry.class,
+  RedisStreamsTest.FailingHandler.class,
+  RedisStreamsTest.TraceTestConfig.class
+})
 @ActiveProfiles("test")
 @Testcontainers(disabledWithoutDocker = true)
 class RedisStreamsTest {
@@ -69,6 +75,7 @@ class RedisStreamsTest {
   @Autowired private SnippetRepository snippets;
   @Autowired private StringRedisTemplate redis;
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private TracePropagation tracing;
   @MockitoBean private LanguageClient printScript;
 
   @BeforeEach
@@ -91,6 +98,7 @@ class RedisStreamsTest {
                           assertThat(entry.get("payload")).contains(id.toString());
                           assertThat(entry.get("id")).isNotBlank();
                           assertThat(entry.get("correlationId")).isNotBlank();
+                          assertThat(entry).doesNotContainKey("traceHeaders");
                         }));
     await()
         .atMost(TIMEOUT)
@@ -190,6 +198,68 @@ class RedisStreamsTest {
     assertThat(FailingHandler.ATTEMPTS.get()).isEqualTo(2);
   }
 
+  /**
+   * Scenario 1 of issue #9: the snippet is saved inside a transaction (the test double below plays
+   * the agent), and the {@code snippet-saved} it causes goes out with that transaction's headers.
+   */
+  @Test
+  void publishesTheTraceOfTheRequestThatSavedTheSnippet() {
+    String traceparent = newTraceparent();
+    AtomicReference<UUID> id = new AtomicReference<>();
+
+    tracing.continueTrace(
+        "POST /snippets", Map.of("traceparent", traceparent), () -> id.set(createSnippet()));
+
+    await()
+        .atMost(TIMEOUT)
+        .untilAsserted(
+            () ->
+                assertThat(entries(OUT))
+                    .anySatisfy(
+                        entry -> {
+                          assertThat(entry.get("type")).isEqualTo(SnippetMessages.SNIPPET_SAVED);
+                          assertThat(entry.get("payload")).contains(id.get().toString());
+                          assertThat(entry.get("traceHeaders")).contains(traceparent);
+                        }));
+  }
+
+  /**
+   * Scenario 2 of issue #9: the handler runs joined to the headers of the inbound entry, so an
+   * event it publishes carries the headers of that same trace.
+   */
+  @Test
+  void carriesTheTraceFromTheInboundEntryToTheEventItCauses() {
+    String traceparent = newTraceparent();
+    String marker = UUID.randomUUID().toString();
+    Map<String, String> fields =
+        Map.of(
+            "id",
+            UUID.randomUUID().toString(),
+            "type",
+            TraceTestConfig.ECHO,
+            "payload",
+            "{\"marker\":\"" + marker + "\"}",
+            "traceHeaders",
+            "{\"traceparent\":\"" + traceparent + "\"}");
+    redis.opsForStream().add(StreamRecords.newRecord().in(IN).ofMap(fields));
+
+    await()
+        .atMost(TIMEOUT)
+        .untilAsserted(
+            () ->
+                assertThat(entries(OUT))
+                    .anySatisfy(
+                        entry -> {
+                          assertThat(entry.get("type")).isEqualTo(TraceTestConfig.ECHOED);
+                          assertThat(entry.get("payload")).contains(marker);
+                          assertThat(entry.get("traceHeaders")).contains(traceparent);
+                        }));
+  }
+
+  private static String newTraceparent() {
+    return "00-" + UUID.randomUUID().toString().replace("-", "") + "-b7ad6b7169203331-01";
+  }
+
   private UUID createSnippet() {
     return service
         .create(
@@ -264,6 +334,45 @@ class RedisStreamsTest {
             ATTEMPTS.incrementAndGet();
             throw new IllegalStateException("Simulated failure");
           });
+    }
+  }
+
+  /** Plays the agent, and a handler that publishes an event for every message it handles. */
+  @TestConfiguration
+  static class TraceTestConfig {
+
+    static final String ECHO = "trace-echo";
+    static final String ECHOED = "trace-echoed";
+
+    /**
+     * The trace work runs in is the one of its headers, and an event published meanwhile goes out
+     * with them. Outside of one there are no headers, as without an agent.
+     */
+    @Bean
+    @Primary
+    TracePropagation threadTracePropagation() {
+      ThreadLocal<Map<String, String>> current = ThreadLocal.withInitial(Map::of);
+      return new TracePropagation() {
+        @Override
+        public Map<String, String> currentHeaders() {
+          return current.get();
+        }
+
+        @Override
+        public void continueTrace(String name, Map<String, String> headers, Runnable work) {
+          current.set(headers);
+          try {
+            work.run();
+          } finally {
+            current.remove();
+          }
+        }
+      };
+    }
+
+    @Bean
+    MessageHandler<Object> traceEchoHandler(EventPublisher events) {
+      return MessageHandler.of(ECHO, Object.class, payload -> events.publish(ECHOED, payload));
     }
   }
 }
