@@ -137,9 +137,12 @@ public class SnippetService {
         snippet.getFormatRevision());
   }
 
-  /** Checks language support and parsing; returns the metadata with the canonical language. */
+  /**
+   * Checks the language is supported and asks its service to parse the snippet, which also rejects
+   * a version it does not know. Returns the metadata with the canonical language.
+   */
   private SnippetMetadata requireValid(SnippetMetadata metadata, String content) {
-    String language = languages.requireSupported(metadata.language(), metadata.version());
+    String language = languages.requireSupported(metadata.language());
     List<RuleViolation> violations =
         languages.clientFor(language).validate(content, metadata.version());
     if (!violations.isEmpty()) {

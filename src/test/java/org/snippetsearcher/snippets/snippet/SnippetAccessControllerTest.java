@@ -166,7 +166,8 @@ class SnippetAccessControllerTest {
     mvc.perform(get("/languages").with(as(OWNER)))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$[0].name").value("printscript"))
-        .andExpect(jsonPath("$[0].versions", contains("1.0", "1.1")));
+        .andExpect(jsonPath("$[0].extension").value("ps"))
+        .andExpect(jsonPath("$[0].versions").doesNotExist());
   }
 
   private void share(UUID snippetId, String userId) {
