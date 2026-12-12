@@ -40,8 +40,27 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' }}
 
       - name: Build (compile + spotless + checkstyle + pmd + test + coverage)
-        # copyNewRelic is not part of build: it puts the agent in build/newrelic for the image.
-        run: ./gradlew build copyNewRelic --no-daemon --stacktrace
+        run: ./gradlew build --no-daemon --stacktrace
+
+      - name: Prepare New Relic agent (with retries)
+        # Gradle caches the agent with the other dependencies. Retry only this task on a cold
+        # cache, so a temporary Maven Central rate limit doesn't rerun the build and tests.
+        shell: bash
+        run: |
+          for attempt in 1 2 3 4; do
+            if ./gradlew copyNewRelic --no-daemon --stacktrace; then
+              exit 0
+            else
+              status=$?
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "::error::Could not prepare the New Relic agent after 4 attempts."
+              exit "$status"
+            fi
+            delay=$((15 * 2 ** (attempt - 1)))
+            echo "::warning::New Relic preparation failed (attempt $attempt/4). Retrying in ${delay}s."
+            sleep "$delay"
+          done
 
       - name: Upload test reports
         # Uploaded even when the build fails, to be able to inspect them.
