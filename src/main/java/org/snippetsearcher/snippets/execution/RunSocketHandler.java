@@ -137,16 +137,21 @@ public class RunSocketHandler extends TextWebSocketHandler {
     }
     WebSocketSession browser =
         new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MS, BUFFER_SIZE_LIMIT);
+    Relay relay = new Relay(browser);
     try {
-      channels.put(
-          session.getId(),
+      InteractiveRunClient.Channel channel =
           runs.start(
               details.snippet().getLanguage(),
               details.content(),
               details.snippet().getVersion(),
               Map.of(),
               token,
-              new Relay(browser)));
+              relay);
+      channels.put(session.getId(), channel);
+      // A run that the language service closed before the put (a syntax error, say) already left
+      if (relay.closed) {
+        channels.remove(session.getId(), channel);
+      }
       LOG.info("interactive run started, snippetId={}", snippetId);
     } catch (DownstreamServiceException e) {
       LOG.error("interactive run failed to start, snippetId={}", snippetId, e);
@@ -179,6 +184,7 @@ public class RunSocketHandler extends TextWebSocketHandler {
   private final class Relay implements InteractiveRunClient.Listener {
 
     private final WebSocketSession browser;
+    private volatile boolean closed;
 
     Relay(WebSocketSession browser) {
       this.browser = browser;
@@ -198,6 +204,7 @@ public class RunSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void onClosed(int code, String reason) {
+      closed = true;
       channels.remove(browser.getId());
       if (code != CloseStatus.NORMAL.getCode()) {
         LOG.warn("language service closed the run, code={}, reason={}", code, reason);
