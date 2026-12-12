@@ -66,6 +66,36 @@ config in `newrelic/newrelic.yml`, app name `snippets`). It stays off until
 overridden with `NEW_RELIC_<SETTING>`. `./gradlew copyNewRelic` leaves the agent and its config in
 `build/newrelic`.
 
+## CI/CD
+
+Same pipeline as the service template (`.github/workflows/ci-cd.yml`):
+
+| Branch | Environment | Image |
+|---|---|---|
+| `feature/*` | — | PR to `dev` or `main`: build and tests only |
+| `dev` | dev | `ghcr.io/los-implementadores/snippet-searcher-snippets-service:dev` and `:dev-<sha>` |
+| `main` | prod | `ghcr.io/los-implementadores/snippet-searcher-snippets-service:prod` and `:prod-<sha>` |
+
+The tags with a sha never change: they are there to roll back to a previous version.
+
+- **Build & Test** runs `./gradlew build copyNewRelic`: format, Checkstyle, PMD and tests. On a push
+  to `dev` or `main` it also uploads the jar (`build/libs/app.jar`) and the New Relic agent
+  (`build/newrelic`) as the `app` artifact.
+- **Publish image** (pushes only) builds the image with that artifact, without running Gradle: the
+  CI replaces the Dockerfile's `app` stage with a build context of the same name
+  (`build-contexts: app=app-build`), so the image carries the jar of the same commit and run that
+  passed the tests.
+
+Locally, `docker compose up --build` still compiles from the code. To build the image from a jar you
+already built, like the CI does:
+
+```bash
+./gradlew bootJar copyNewRelic && docker build --build-context app=build -t snippets .
+```
+
+Publishing an image doesn't deploy it: nothing pulls it onto the VMs yet (that goes in
+[snippet-searcher-infra](https://github.com/los-implementadores/snippet-searcher-infra)).
+
 ## Authentication and authorization
 
 - Every endpoint except `/actuator/health` requires `Authorization: Bearer <jwt>`.
