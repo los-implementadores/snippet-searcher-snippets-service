@@ -44,15 +44,14 @@ events:
   # One name per replica (in Swarm, each container has its own hostname)
   consumer-name: ${HOSTNAME:snippets}
 
-# Only used to validate snippets before saving them. Lint and format go through events.
+# Where each language service is (to validate snippets before saving them; lint and format go
+# through events) and the extension of its files. The versions are not here: each language service
+# accepts or rejects them on POST /validate, so a new version does not touch this service.
 languages:
   providers:
     printscript:
       url: ${PRINTSCRIPT_SERVICE_URL:http://localhost:8082}
       extension: ps
-      versions:
-        - "1.0"
-        - "1.1"
 
 management:
   endpoints:

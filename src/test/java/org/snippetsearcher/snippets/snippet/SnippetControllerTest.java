@@ -2,6 +2,7 @@ package org.snippetsearcher.snippets.snippet;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -22,6 +23,7 @@ import org.snippetsearcher.snippets.EventsProbe;
 import org.snippetsearcher.snippets.FakeLanguageRegistry;
 import org.snippetsearcher.snippets.language.LanguageClient;
 import org.snippetsearcher.snippets.language.RuleViolation;
+import org.snippetsearcher.snippets.shared.BadRequestException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -125,13 +127,41 @@ class SnippetControllerTest {
   }
 
   @Test
-  void rejectsUnsupportedLanguageVersion() throws Exception {
+  void rejectsUnsupportedLanguage() throws Exception {
+    mvc.perform(
+            post("/snippets")
+                .with(as(OWNER))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(createBody("hello", "cobol", "1.0", CODE)))
+        .andExpect(status().isBadRequest());
+    assertThat(events.published(SnippetMessages.SNIPPET_SAVED)).isEmpty();
+  }
+
+  @Test
+  void acceptsAnyVersionTheLanguageServiceAccepts() throws Exception {
+    mvc.perform(
+            post("/snippets")
+                .with(as(OWNER))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(createBody("hello", "printscript", "1.2", CODE)))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.version").value("1.2"));
+    verify(printScript).validate(CODE, "1.2");
+  }
+
+  @Test
+  void passesOnTheLanguageServiceRejectionOfTheVersion() throws Exception {
+    when(printScript.validate(anyString(), eq("9.9")))
+        .thenThrow(new BadRequestException("Unsupported version: 9.9"));
+
     mvc.perform(
             post("/snippets")
                 .with(as(OWNER))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(createBody("hello", "printscript", "9.9", CODE)))
-        .andExpect(status().isBadRequest());
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.detail").value("Unsupported version: 9.9"));
+    assertThat(events.published(SnippetMessages.SNIPPET_SAVED)).isEmpty();
   }
 
   @Test

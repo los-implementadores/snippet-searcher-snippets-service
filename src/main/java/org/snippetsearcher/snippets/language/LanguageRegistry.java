@@ -8,7 +8,12 @@ import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 import org.snippetsearcher.snippets.shared.BadRequestException;
 
-/** Resolves the {@link LanguageClient} that handles a given language and version. */
+/**
+ * Resolves the {@link LanguageClient} that handles a given language.
+ *
+ * <p>It knows which languages there are, not their versions: the language service checks the
+ * version when it validates the snippet.
+ */
 public class LanguageRegistry {
 
   private final Map<String, Entry> languages;
@@ -24,29 +29,17 @@ public class LanguageRegistry {
                     entry ->
                         new Entry(
                             new SupportedLanguage(
-                                normalize(entry.getKey()),
-                                entry.getValue().extension(),
-                                entry.getValue().versions()),
+                                normalize(entry.getKey()), entry.getValue().extension()),
                             clientFactory.apply(entry.getKey(), entry.getValue()))));
   }
 
   /**
-   * Returns the canonical name of the language after checking the version is supported.
+   * Returns the canonical name of the language.
    *
-   * @throws BadRequestException if the language or the version are not supported
+   * @throws BadRequestException if the language is not supported
    */
-  public String requireSupported(String language, String version) {
-    SupportedLanguage supported = entry(language).language();
-    if (!supported.versions().contains(version)) {
-      throw new BadRequestException(
-          "Version '"
-              + version
-              + "' of "
-              + supported.name()
-              + " is not supported. Supported versions: "
-              + supported.versions());
-    }
-    return supported.name();
+  public String requireSupported(String language) {
+    return entry(language).language().name();
   }
 
   public LanguageClient clientFor(String language) {

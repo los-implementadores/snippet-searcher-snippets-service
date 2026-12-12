@@ -94,7 +94,7 @@ overridden with `NEW_RELIC_<SETTING>`. `./gradlew copyNewRelic` leaves the agent
 | POST | `/snippets/{id}/tests` | #8 | `{name, inputs[], expectedOutputs[]}`; owner only |
 | PUT | `/snippets/{id}/tests/{testId}` | #8 | owner only |
 | DELETE | `/snippets/{id}/tests/{testId}` | #8 | owner only |
-| GET | `/languages` | - | supported languages and versions |
+| GET | `/languages` | - | supported languages: `[{name, extension}]` |
 
 Sharing (US #7) is not here: the UI asks the permissions service, which announces it with an event.
 
@@ -118,6 +118,7 @@ description doesn't validate or analyze again.
 
 ```
 POST /validate  {content, version}  -> {violations: [{rule, message, line, column}]}   (empty = valid)
+                                    -> 400 problem+json                                (unknown version, ...)
 ```
 
 To add a language, deploy a service with this contract and register it:
@@ -128,8 +129,13 @@ languages:
     printscript:
       url: ${PRINTSCRIPT_SERVICE_URL}
       extension: ps
-      versions: ["1.0", "1.1"]
 ```
+
+This service knows which languages there are, not their versions. The version is the language
+service's: it accepts or rejects it on `POST /validate`, so releasing a new version (PrintScript
+1.2) doesn't touch this service. When the language service answers `400`, the user gets a `400`
+with its `detail` (for example, an unknown version); any other failure is a `502`. An unknown
+language is still rejected here, with a `400`, before calling anyone.
 
 ## Events contract (asynchronous)
 
