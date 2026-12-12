@@ -6,7 +6,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -23,6 +22,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
 
 /** Messages that other services publish, delivered as the inbound consumer would. */
 @SpringBootTest
@@ -61,14 +61,14 @@ class SnippetMessagesTest {
 
     List<EventsProbe.Published> requests = events.published(SnippetMessages.SNIPPET_NEEDS_LINT);
     assertThat(requests)
-        .extracting(request -> request.payload().get("snippetId").asText())
+        .extracting(request -> request.payload().get("snippetId").asString())
         .containsExactlyInAnyOrder(first.toString(), second.toString());
     JsonNode request = requests.get(0).payload();
     assertThat(request.get("revision").asLong()).isEqualTo(2);
-    assertThat(request.get("content").asText()).isEqualTo(CODE);
-    String snippetId = request.get("snippetId").asText();
-    assertThat(request.get("contentKey").get("container").asText()).isEqualTo(BUCKET);
-    assertThat(request.get("contentKey").get("key").asText()).isEqualTo(snippetId);
+    assertThat(request.get("content").asString()).isEqualTo(CODE);
+    String snippetId = request.get("snippetId").asString();
+    assertThat(request.get("contentKey").get("container").asString()).isEqualTo(BUCKET);
+    assertThat(request.get("contentKey").get("key").asString()).isEqualTo(snippetId);
     assertThat(request.has("formattedKey")).isFalse();
     assertThat(snippets.findById(first).orElseThrow().getCompliance())
         .isEqualTo(ComplianceStatus.PENDING);
@@ -82,11 +82,11 @@ class SnippetMessagesTest {
         SnippetMessages.FORMAT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
 
     JsonNode request = events.last(SnippetMessages.SNIPPET_NEEDS_FORMAT);
-    assertThat(request.get("snippetId").asText()).isEqualTo(id.toString());
+    assertThat(request.get("snippetId").asString()).isEqualTo(id.toString());
     assertThat(request.get("revision").asLong()).isEqualTo(2);
-    assertThat(request.get("contentKey").get("key").asText()).isEqualTo(id.toString());
-    assertThat(request.get("formattedKey").get("container").asText()).isEqualTo(BUCKET);
-    assertThat(request.get("formattedKey").get("key").asText()).isEqualTo(id + ".formatted.2");
+    assertThat(request.get("contentKey").get("key").asString()).isEqualTo(id.toString());
+    assertThat(request.get("formattedKey").get("container").asString()).isEqualTo(BUCKET);
+    assertThat(request.get("formattedKey").get("key").asString()).isEqualTo(id + ".formatted.2");
   }
 
   @Test
@@ -110,7 +110,7 @@ class SnippetMessagesTest {
         SnippetMessages.LINT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
 
     assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT))
-        .extracting(request -> request.payload().get("snippetId").asText())
+        .extracting(request -> request.payload().get("snippetId").asString())
         .containsExactly(healthy.toString());
   }
 
