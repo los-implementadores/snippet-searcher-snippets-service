@@ -27,6 +27,12 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+  # Every RestClient (language service, asset-service) fails fast instead of waiting forever when
+  # the other side hangs (issue #12).
+  http:
+    clients:
+      connect-timeout: ${HTTP_CONNECT_TIMEOUT:2s}
+      read-timeout: ${HTTP_READ_TIMEOUT:5s}
 
 storage:
   # asset-service: the course's asset service. in-memory: tests only, content is lost on restart.
@@ -39,23 +45,36 @@ storage:
 events:
   outbound-stream: ${EVENTS_OUTBOUND_STREAM:snippets.out}
   inbound-streams: ${EVENTS_INBOUND_STREAMS:printscript.out,permissions.out}
+  internal-stream: ${EVENTS_INTERNAL_STREAM:snippets.internal}
   dead-letter-stream: ${EVENTS_DEAD_LETTER_STREAM:snippets.dead}
   consumer-group: snippets
   # One name per replica (in Swarm, each container has its own hostname)
   consumer-name: ${HOSTNAME:snippets}
+  # Entries of snippets.out and snippets.dead, and processed ids, older than this are deleted
+  # (hourly). Inbound streams are trimmed by their producers.
+  retention: ${EVENTS_RETENTION:7d}
+  # Enable only once consumers can bootstrap without the full history.
+  trim-outbound: ${EVENTS_TRIM_OUTBOUND:false}
+  # Leave unset until upstream producers agree on a maximum replay window.
+  processed-id-retention: ${EVENTS_PROCESSED_ID_RETENTION:}
 
-# Only used to validate snippets before saving them. Lint and format go through events.
+# Where each language service is (to validate snippets before saving them; lint and format go
+# through events) and the extension of its files. The versions are not here: each language service
+# accepts or rejects them on POST /validate, so a new version does not touch this service.
 languages:
   providers:
     printscript:
       url: ${PRINTSCRIPT_SERVICE_URL:http://localhost:8082}
       extension: ps
-      versions:
-        - "1.0"
-        - "1.1"
 
 management:
   endpoints:
     web:
       exposure:
         include: health
+
+# A test run (US 9): how long the stream to the UI stays open, and the most a user's
+# one-run-at-a-time lock lives if a replica dies mid-run.
+tests:
+  run:
+    timeout: ${TEST_RUN_TIMEOUT:30s}

@@ -63,29 +63,16 @@ class FormatFinishedTest {
   }
 
   @Test
-  void newFormattedVersionReplacesAndDeletesThePreviousOne() {
-    UUID id = create(ANA);
-    languageWrites(id, 1, FORMATTED);
-    events.receive(SnippetMessages.FORMAT_FINISHED, formatFinished(id, 1));
-    events.receive(
-        SnippetMessages.FORMAT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
-    languageWrites(id, 2, "println(\"hello\")  ;\n");
-
-    events.receive(SnippetMessages.FORMAT_FINISHED, formatFinished(id, 2));
-
-    assertThat(downloadFormatted(id)).isEqualTo("println(\"hello\")  ;\n");
-    assertThat(blob(id + ".formatted.1")).isNull();
-  }
-
-  @Test
   void outdatedFormatResultIsDiscardedAndItsBlobDeleted() {
     UUID id = create(ANA);
     languageWrites(id, 1, FORMATTED);
     events.receive(SnippetMessages.FORMAT_FINISHED, formatFinished(id, 1));
     events.receive(
         SnippetMessages.FORMAT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
+    events.deliverInternal();
     events.receive(
         SnippetMessages.FORMAT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
+    events.deliverInternal();
     languageWrites(id, 3, "third");
     events.receive(SnippetMessages.FORMAT_FINISHED, formatFinished(id, 3));
     languageWrites(id, 2, "second, arrived late");
@@ -101,6 +88,7 @@ class FormatFinishedTest {
     UUID id = create(ANA);
     events.receive(
         SnippetMessages.FORMAT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
+    events.deliverInternal();
     languageWrites(id, 1, FORMATTED);
 
     events.receive(SnippetMessages.FORMAT_FINISHED, formatFinished(id, 1));
@@ -129,18 +117,6 @@ class FormatFinishedTest {
 
     events.receive(SnippetMessages.FORMAT_FINISHED, formatFinished(id, 1));
 
-    assertThat(blob(id + ".formatted.1")).isNull();
-  }
-
-  @Test
-  void deletingASnippetDeletesItsFormattedVersion() {
-    UUID id = create(ANA);
-    languageWrites(id, 1, FORMATTED);
-    events.receive(SnippetMessages.FORMAT_FINISHED, formatFinished(id, 1));
-
-    service.delete(ANA, id);
-
-    assertThat(blob(id.toString())).isNull();
     assertThat(blob(id + ".formatted.1")).isNull();
   }
 

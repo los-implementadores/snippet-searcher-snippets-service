@@ -10,6 +10,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -22,13 +23,17 @@ import org.hibernate.annotations.UpdateTimestamp;
 import org.hibernate.type.SqlTypes;
 
 /**
- * Snippet metadata. The source code lives in the bucket under the snippet id (see {@code
+ * Snippet metadata. The source code lives in the bucket, one key per content revision (see {@code
  * SnippetContentStore}). The users it was shared with are a local copy of what the permissions
  * service announces, so reading a snippet never needs another service.
  *
  * <p>Lint and format run asynchronously in the language service. Each request gets a new revision
  * and each result echoes the revision it answers, so a result that arrives late for older content
  * or older rules is discarded.
+ *
+ * <p>Updates are optimistically locked: a transaction that loaded an older copy fails instead of
+ * overwriting what another one committed in the meantime (for example, a late lint result would
+ * otherwise undo an edit and its new revision).
  */
 @Entity
 @Table(name = "snippet")
@@ -61,6 +66,13 @@ public class Snippet {
   @OrderColumn(name = "idx")
   private List<LintViolation> lintViolations = new ArrayList<>();
 
+  /**
+   * Revision of the current content: where it is in the bucket. 0 is the key used before content
+   * had revisions.
+   */
+  @Column(name = "content_revision", nullable = false)
+  private long contentRevision;
+
   /** Revision of the last lint request; only its result is accepted. */
   @Column(name = "lint_revision", nullable = false)
   private long lintRevision;
@@ -68,6 +80,10 @@ public class Snippet {
   /** Revision of the last format request; only its result is accepted. */
   @Column(name = "format_revision", nullable = false)
   private long formatRevision;
+
+  /** Revision of the last test run request; only its results are accepted (US 16). */
+  @Column(name = "test_revision", nullable = false)
+  private long testRevision;
 
   /** Revision of the stored formatted version, if any. */
   @Column(name = "formatted_revision")
@@ -81,6 +97,10 @@ public class Snippet {
   @CollectionTable(name = "snippet_share", joinColumns = @JoinColumn(name = "snippet_id"))
   @Column(name = "user_id")
   private Set<String> sharedWith = new HashSet<>();
+
+  @Version
+  @Column(name = "lock_version", nullable = false)
+  private long lockVersion;
 
   @CreationTimestamp
   @Column(name = "created_at", nullable = false, updatable = false)
@@ -105,6 +125,15 @@ public class Snippet {
     this.version = metadata.version();
   }
 
+  /**
+   * New content will be stored: returns the revision whose key it goes to. Call {@link
+   * #contentChanged} too.
+   */
+  public long replaceContent() {
+    contentRevision++;
+    return contentRevision;
+  }
+
   /** The content, language or version changed: previous lint and format results no longer apply. */
   public void contentChanged() {
     requestLint();
@@ -123,6 +152,15 @@ public class Snippet {
   public long requestFormat() {
     formatRevision++;
     return formatRevision;
+  }
+
+  /**
+   * Starts a new run of the snippet's tests: results of earlier runs no longer apply. Called when
+   * the content, language or version changes, and when a test is added, changed or removed.
+   */
+  public long requestTests() {
+    testRevision++;
+    return testRevision;
   }
 
   /** Records a lint result. Returns false, and changes nothing, if it answers an older request. */
@@ -170,6 +208,10 @@ public class Snippet {
     return new SnippetMetadata(name, description, language, version);
   }
 
+  public long getLockVersion() {
+    return lockVersion;
+  }
+
   public UUID getId() {
     return id;
   }
@@ -202,12 +244,20 @@ public class Snippet {
     return List.copyOf(lintViolations);
   }
 
+  public long getContentRevision() {
+    return contentRevision;
+  }
+
   public long getLintRevision() {
     return lintRevision;
   }
 
   public long getFormatRevision() {
     return formatRevision;
+  }
+
+  public long getTestRevision() {
+    return testRevision;
   }
 
   /** Key in the bucket of the last formatted version stored, or null if there is none. */

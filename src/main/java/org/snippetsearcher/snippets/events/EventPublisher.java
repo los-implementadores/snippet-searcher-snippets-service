@@ -14,4 +14,10 @@ public interface EventPublisher {
    * @param payload serialized as JSON
    */
   void publish(String type, Object payload);
+
+  /**
+   * Like {@link #publish}, but to this service's internal stream, which only this service consumes:
+   * to split a large job into messages that are processed, retried and dead-lettered one by one.
+   */
+  void publishInternal(String type, Object payload);
 }

@@ -9,7 +9,7 @@ services it reacts to publish what happens to them, with its own consumer group 
 | Talks to | How | What for | Port in this repo |
 |----------|-----|----------|-------------------|
 | Auth0 | JWT validation | Authenticates users | Spring resource server |
-| Language service (one per language) | HTTP, synchronous | Validate a snippet before saving it | `language.LanguageClient` |
+| Language service (one per language) | HTTP, synchronous | Validate a snippet before saving it; run a test (US 9) | `language.LanguageClient` |
 | Bucket (the course's asset service) | HTTP, synchronous | Store the source code | `storage.ObjectStorage` |
 | Redis Streams: publishes to `snippets.out`, reads `printscript.out` and `permissions.out` | Redis Streams | Lint, format, sharing, rule changes | `events.EventPublisher`, `events.MessageHandler` |
 
@@ -17,7 +17,7 @@ services it reacts to publish what happens to them, with its own consumer group 
             Web UI --(Bearer JWT from Auth0)--> snippets
                                                    |-- Postgres (metadata, lint results, shares, tests, outbox)
                                                    |-- Blob Storage: asset service (source code)
-                                                   |-- Language Service: POST /validate (only call the user waits for)
+                                                   |-- Language Service: POST /validate, POST /tests/run/stream (the calls the user waits for)
                                                    |-- publishes to  snippets.out     --> read by printscript, permissions
                                                    `-- consumes from printscript.out, permissions.out (group "snippets")
 ```
@@ -33,7 +33,7 @@ Testcontainers. Same quality gates as PrintScript: Spotless (google-java-format)
 ./gradlew installGitHooks  # pre-commit / pre-push hooks
 ```
 
-`RedisStreamsTest` runs against a real Redis with Testcontainers and is skipped when Docker isn't
+`RedisStreamsTest` and `StreamRetentionTest` run against a real Redis with Testcontainers and are skipped when Docker isn't
 available. `src/test/resources/docker-java.properties` pins the Docker API version, because Docker
 Engine 29 rejects the old one Testcontainers 1.21 asks for by default.
 
@@ -53,10 +53,14 @@ AUTH_ISSUER_URI=https://<tenant>.auth0.com/ AUTH_AUDIENCE=<api-audience> ./gradl
 | `EVENTS_OUTBOUND_STREAM` | `snippets.out` |
 | `EVENTS_INBOUND_STREAMS` | `printscript.out,permissions.out` (one per language service, plus permissions) |
 | `EVENTS_DEAD_LETTER_STREAM` | `snippets.dead` |
+| `EVENTS_RETENTION` | `7d` (dead-letter retention; outbound retention when enabled) |
+| `EVENTS_TRIM_OUTBOUND` | `false` (enable only after consumers have another bootstrap source) |
+| `EVENTS_PROCESSED_ID_RETENTION` | unset (keep deduplication ids until upstream replay is bounded) |
 | `STORAGE_TYPE` | `asset-service` (`in-memory` only for tests) |
 | `ASSET_SERVICE_URL` | `http://localhost:8081` |
 | `STORAGE_CONTAINER` | `snippets` |
 | `PRINTSCRIPT_SERVICE_URL` | `http://localhost:8082` |
+| `TEST_RUN_TIMEOUT` | `30s`: how long a test run stream stays open, and the most a user's run lock lives |
 | `NEW_RELIC_AGENT_ENABLED` | `false` (Docker image only) |
 | `NEW_RELIC_LICENSE_KEY` | required when the agent is enabled |
 
@@ -78,7 +82,9 @@ Same pipeline as the service template (`.github/workflows/ci-cd.yml`):
 
 The tags with a sha never change: they are there to roll back to a previous version.
 
-- **Build & Test** runs `./gradlew build copyNewRelic`: format, Checkstyle, PMD and tests. On a push
+- **Build & Test** runs `./gradlew build`: format, Checkstyle, PMD and tests. A separate step runs
+  `copyNewRelic`, with up to four attempts and waits of 15, 30 and 60 seconds for temporary download
+  failures. It reuses the Gradle dependency cache; retries don't rerun the build or tests. On a push
   to `dev` or `main` it also uploads the jar (`build/libs/app.jar`) and the New Relic agent
   (`build/newrelic`) as the `app` artifact.
 - **Publish image** (pushes only) builds the image with that artifact, without running Gradle: the
@@ -98,7 +104,8 @@ Publishing an image doesn't deploy it: nothing pulls it onto the VMs yet (that g
 
 ## Authentication and authorization
 
-- Every endpoint except `/actuator/health` requires `Authorization: Bearer <jwt>`.
+- Every endpoint except `/actuator/health` requires `Authorization: Bearer <jwt>`. The WebSocket of
+  `/snippets/{id}/run` gets the token in its first message instead (see [Interactive run](#interactive-run-us-10)).
 - The user id is the token `sub` claim.
 - **Owner**: stored on the snippet (`owner_id`). Full access.
 - **Collaborator**: a user the snippet was shared with. Sharing happens in the permissions service,
@@ -120,11 +127,14 @@ Publishing an image doesn't deploy it: nothing pulls it onto the VMs yet (that g
 | GET | `/snippets/{id}` | #6 | includes content and failing lint rules |
 | DELETE | `/snippets/{id}` | - | owner only; deletes tests and content |
 | GET | `/snippets/{id}/download?formatted=` | #13 | original or formatted file; `409` while the formatted version isn't ready |
-| GET | `/snippets/{id}/tests` | #8 | owner and collaborators |
+| GET | `/snippets/{id}/tests` | #8, #16 | owner and collaborators; each test has the `status` of its last automatic run (`pending`, `success`, `fail`), its `actualOutputs` and, if it failed, its `error` |
 | POST | `/snippets/{id}/tests` | #8 | `{name, inputs[], expectedOutputs[]}`; owner only |
 | PUT | `/snippets/{id}/tests/{testId}` | #8 | owner only |
 | DELETE | `/snippets/{id}/tests/{testId}` | #8 | owner only |
-| GET | `/languages` | - | supported languages and versions |
+| GET | `/languages` | - | supported languages: `[{name, extension}]` |
+| POST | `/snippets/{id}/tests/{testId}/run` | #9 | owner and collaborators; `text/event-stream`, see [Running a test](#running-a-test-us-9) |
+
+| WS | `/snippets/{id}/run` | #10 | interactive run, see [below](#interactive-run-us-10); owner and collaborators |
 
 Sharing (US #7) is not here: the UI asks the permissions service, which announces it with an event.
 
@@ -144,11 +154,86 @@ the user sees the broken rules). The snippet is saved with `compliance: PENDING`
 is published; lint and format results arrive later as messages. Renaming or changing the
 description doesn't validate or analyze again.
 
+## Running a test (US 9)
+
+`POST /snippets/{id}/tests/{testId}/run`, with `Accept: text/event-stream`, runs the test and
+sends what the snippet prints as it prints it, as Server-Sent Events:
+
+```
+event:output
+data:{"line":"N?"}
+
+event:output
+data:{"line":"5"}
+
+event:finished
+data:{"result":"success","outputs":["N?","5"]}
+```
+
+- One `output` per printed line (prompts of `readInput` included), then one `finished` with
+  `{result: "success" | "fail", outputs, error?}`, the same body as printscript's `/tests/run`.
+- If the language service fails mid-run, `event:error` with `{detail}` comes instead of `finished`.
+- Checked before the stream opens, as problem details: `404` if the caller can't read the snippet
+  (owner or shared with them) or the test doesn't exist; `409` if they are already running a test.
+- **One run at a time per user**, across replicas: a Redis key `test-run:<user>` (`SET NX` with
+  `TEST_RUN_TIMEOUT` as TTL, so a replica that dies doesn't lock the user out). It is freed when
+  the run ends, however it ends.
+- The caller's token goes to the language service, as with `/validate`.
+- A browser's `EventSource` only does `GET` and can't send `Authorization`: the UI reads the stream
+  with `fetch` (POST + `Authorization` header) and `response.body`. The reverse proxy must not
+  buffer this route (`proxy_buffering off`) and needs a read timeout above `TEST_RUN_TIMEOUT`.
+- If the user leaves, the run is abandoned and the connection to the language service closed, so
+  the language service stops it at the next `println`.
+
+### Interactive run (US #10)
+
+`WS /snippets/{id}/run` runs the snippet while the user types its inputs. A browser cannot send
+`Authorization` in a WebSocket handshake, so the handshake goes through without a token and the
+first message carries it (never a query param, which would end up in the proxy's logs):
+
+```
+browser -> {"type": "auth", "token": "<jwt>"}          first, within 10 s
+server  -> {"type": "output", "line": "N?"}
+server  -> {"type": "input-requested", "prompt": "N?"}
+browser -> {"type": "input", "value": "4"}
+server  -> {"type": "output", "line": "8"}
+server  -> {"type": "finished", "result": "success"}   or "error" with {rule, message, line, column}
+```
+
+After `auth` it checks the user can read the snippet (like `GET /snippets/{id}`), loads its code and
+opens `WS /run` in the language service, forwarding the token. Then it only relays: the language
+service's messages go to the browser untouched, and the browser's `input`s go to the language
+service. Closing either side closes the other, so a user who closes the tab stops the run.
+
+The prompt of `readInput` arrives as an `output` too (as on a console); `input-requested` is the cue
+to enable the input box. Limits are the language service's (`EXECUTION_TIMEOUT`,
+`EXECUTION_MAX_OUTPUTS`, and `EXECUTION_INPUT_TIMEOUT` for each input), reported as an `error` in
+`finished`.
+
+| Close code | When |
+|------------|------|
+| `1000` | after `finished` |
+| `4401` | no `auth` within 10 s, or an invalid token |
+| `4404` | the snippet does not exist or the user cannot read it |
+| `1007` | a message out of protocol (bad JSON, `input` before `auth`...) |
+| `1011` | the language service cannot be reached or closed the run abnormally |
+
+Any origin may connect: the token travels inside the socket, never in a cookie, so another site
+cannot open a run for a user.
+
 ## Language service contract (synchronous)
 
 ```
 POST /validate  {content, version}  -> {violations: [{rule, message, line, column}]}   (empty = valid)
+                                    -> 400 problem+json                                (unknown version, ...)
+POST /tests/run/stream  {content, version, inputs, expectedOutputs}
+                        -> text/event-stream: output {line} ..., finished {result, outputs, error?}
+
+WS   /run       start {content, version, env}, input {value}  <-  output, input-requested, finished
 ```
+
+`WS /run` is the interactive run (US #10): this service connects to `ws://<url>/run` (`wss` for an
+`https` url) with the user's bearer token in the handshake.
 
 To add a language, deploy a service with this contract and register it:
 
@@ -158,8 +243,13 @@ languages:
     printscript:
       url: ${PRINTSCRIPT_SERVICE_URL}
       extension: ps
-      versions: ["1.0", "1.1"]
 ```
+
+This service knows which languages there are, not their versions. The version is the language
+service's: it accepts or rejects it on `POST /validate`, so releasing a new version (PrintScript
+1.2) doesn't touch this service. When the language service answers `400`, the user gets a `400`
+with its `detail` (for example, an unknown version); any other failure is a `502`. An unknown
+language is still rejected here, with a `400`, before calling anyone.
 
 ## Events contract (asynchronous)
 
@@ -178,6 +268,7 @@ group each message goes to one replica. This service doesn't know who reads what
 | `snippet-deleted` | A snippet is deleted | `{snippetId, ownerId}` |
 | `snippet-needs-lint` | The owner's lint rules or the parser changed | `{snippetId, ownerId, language, version, content, contentKey, revision}` |
 | `snippet-needs-format` | The owner's format rules changed | `{snippetId, ownerId, language, version, content, contentKey, formattedKey, revision}` |
+| `snippet-needs-tests` | The content, language or version changed, a test was added, changed or removed, or the parser changed, and the snippet has tests (US #16) | `{snippetId, ownerId, language, version, contentKey, revision, tests: [{testId, inputs, expectedOutputs}]}` |
 
 The code goes by reference (claim check): `contentKey` and `formattedKey` are `{container, key}`
 in the bucket. `contentKey` is where the original is (`{container: "snippets", key: "<id>"}`);
@@ -190,7 +281,9 @@ working. It will be removed once the language services read by key.
 
 Events are written to an outbox table in the same transaction as the change and relayed to Redis
 afterwards: saving never depends on Redis, and an event is published at least once. Consumers must
-deduplicate by `id`. A language service reads every event but only acts on the ones whose
+deduplicate by `id`. With several replicas, each relay locks its batch (`FOR UPDATE SKIP LOCKED`),
+so replicas publish different events; events from different batches can arrive out of order. A
+language service reads every event but only acts on the ones whose
 `language` is its own.
 
 ### Consumed from `printscript.out` and `permissions.out`
@@ -202,6 +295,7 @@ deduplicate by `id`. A language service reads every event but only acts on the o
 | `lint-rules-changed` | A language service | Publishes `snippet-needs-lint` for each of the owner's snippets in that language | `{ownerId, language}` |
 | `format-rules-changed` | A language service | Publishes `snippet-needs-format` for each of the owner's snippets in that language | `{ownerId, language}` |
 | `parser-released` | A language service | Publishes `snippet-needs-lint` and `snippet-needs-format` for every snippet of the language: the version covers the whole library, formatter included | `{language, version}` |
+| `tests-finished` | A language service | Stores the result of each test | `{snippetId, revision, results: [{testId, result: "success" \| "fail", outputs, error}]}` |
 | `access-granted` | permissions | The user can read the snippet and its tests | `{snippetId, userId}` |
 
 Any other type on those streams is acknowledged and ignored: they belong to other services, which
@@ -210,6 +304,20 @@ publish events this one doesn't react to.
 Results must echo the `revision` they answer (`lintRevision` or `formatRevision` from
 `snippet-saved`, or `revision` from a `snippet-needs-*`). A result for an older revision is
 discarded, so a late answer for old content or old rules never overwrites a newer one.
+
+### Automatic test runs (US #16)
+
+Every change that can change a test's outcome starts a new test revision (`snippet.test_revision`)
+and publishes `snippet-needs-tests` with every test of the snippet: a new content, language or
+version, a test added, changed or removed, and `parser-released`. The `PUT` or `POST` answers
+without waiting, and the tests show as `pending` in `GET /snippets/{id}/tests` until the
+`tests-finished` of that revision arrives. A snippet without tests publishes nothing. Renaming or
+changing the description doesn't run them.
+
+Each test keeps its last result with the revision it answers, and only shows it while that revision
+is the current one. A `tests-finished` for an older revision or a deleted snippet is discarded, and
+so is the result of a test that no longer exists. The tests travel in the message (they are small);
+the code goes by `contentKey`, without `content`.
 
 `format-finished` must carry the `formattedKey` it received for that revision; any other key goes
 to `snippets.dead`. If the revision is the current one, the snippet points to that key and the
@@ -265,6 +373,20 @@ traceHeaders  {"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b71692033
 - When rules change, a snippet whose content is missing from the bucket is skipped and the rest
   are processed (US #12, #15). If the bucket is down, the whole message is retried later.
 
+### Retention
+
+Every hour `events.EventRetention` trims dead-letter entries older than `EVENTS_RETENTION`
+(7 days), using `XTRIM MINID`.
+
+Outbound history is retained by default: permissions reconstructs snippet ownership from
+`snippets.out`. Enable `EVENTS_TRIM_OUTBOUND=true` only after a snapshot or resync mechanism exists
+for every consumer. An established consumer can also lose events if its outage exceeds retention.
+
+Deduplication ids are retained by default because this service cannot infer how long other
+producers allow replay. Set `EVENTS_PROCESSED_ID_RETENTION` only after agreeing on a maximum replay
+window with every inbound producer, including dead-letter replay. Internal requests are retained
+until a separate policy can safely account for pending work.
+
 ## Bucket
 
 The service only knows `storage.ObjectStorage` (`put`, `get`, `delete`). `AssetServiceObjectStorage`
@@ -278,12 +400,6 @@ when its result arrives.
 
 ## Not done yet
 
-- US #9 and #10 (running a test or a snippet while watching its output) are covered later in the
-  course.
-- US #16 (run every test on each update): the language service would need the tests in
-  `snippet-saved`, and there is no `tests-result` message yet.
-- Several replicas relay the outbox independently, so an event can be published more than once
-  (consumers deduplicate by `id`).
-- Streams and `processed_message` are never trimmed.
+- The length of the streams and the lag of the consumers are not measured yet (#16).
 - Events still carry `content` and re-emitting `snippet-needs-*` still downloads each snippet's code,
   until the language services read by key (claim check transition).

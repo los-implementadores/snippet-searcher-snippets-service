@@ -29,7 +29,7 @@ public class SnippetTestCaseController {
   @GetMapping
   public List<TestCaseResponse> list(
       @AuthenticationPrincipal Jwt user, @PathVariable UUID snippetId) {
-    return service.list(user.getSubject(), snippetId).stream().map(TestCaseResponse::of).toList();
+    return service.list(user.getSubject(), snippetId);
   }
 
   @PostMapping
@@ -38,7 +38,7 @@ public class SnippetTestCaseController {
       @AuthenticationPrincipal Jwt user,
       @PathVariable UUID snippetId,
       @Valid @RequestBody TestCaseDefinition definition) {
-    return TestCaseResponse.of(service.create(user.getSubject(), snippetId, definition));
+    return service.create(user.getSubject(), snippetId, definition);
   }
 
   @PutMapping("/{testCaseId}")
@@ -47,8 +47,7 @@ public class SnippetTestCaseController {
       @PathVariable UUID snippetId,
       @PathVariable UUID testCaseId,
       @Valid @RequestBody TestCaseDefinition definition) {
-    return TestCaseResponse.of(
-        service.update(user.getSubject(), snippetId, testCaseId, definition));
+    return service.update(user.getSubject(), snippetId, testCaseId, definition);
   }
 
   @DeleteMapping("/{testCaseId}")

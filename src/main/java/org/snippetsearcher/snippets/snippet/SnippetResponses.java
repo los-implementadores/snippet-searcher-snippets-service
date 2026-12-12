@@ -57,7 +57,7 @@ public final class SnippetResponses {
           snippet.getVersion(),
           snippet.getOwnerId(),
           snippet.getCompliance(),
-          snippet.getLintViolations(),
+          details.lintViolations(),
           details.content(),
           snippet.getCreatedAt(),
           snippet.getUpdatedAt());

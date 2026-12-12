@@ -36,15 +36,26 @@ public class OutboxEventPublisher implements EventPublisher {
   @Override
   @Transactional(propagation = Propagation.MANDATORY)
   public void publish(String type, Object payload) {
+    store(type, payload, false);
+  }
+
+  @Override
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void publishInternal(String type, Object payload) {
+    store(type, payload, true);
+  }
+
+  private void store(String type, Object payload, boolean internal) {
     jdbc.update(
         "INSERT INTO outbox_message"
-            + " (message_id, type, correlation_id, payload, trace_headers, created_at)"
-            + " VALUES (?, ?, ?, ?, ?, ?)",
+            + " (message_id, type, correlation_id, payload, trace_headers, internal, created_at)"
+            + " VALUES (?, ?, ?, ?, ?, ?, ?)",
         UUID.randomUUID().toString(),
         type,
         CorrelationIds.currentOrNew(),
         toJson(payload),
         TraceHeaders.toJson(json, tracing.currentHeaders()),
+        internal,
         OffsetDateTime.now(ZoneOffset.UTC));
   }
 

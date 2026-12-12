@@ -49,6 +49,13 @@ public final class SnippetMessages {
    */
   public static final String PARSER_RELEASED = "parser-released";
 
+  /**
+   * Internal: one snippet of a bulk reprocessing (rule change or new parser) has to be linted
+   * and/or formatted again. Each one is a message of its own, so a failing snippet is retried and
+   * dead-lettered alone, without holding back the rest.
+   */
+  public static final String SNIPPET_REANALYSIS_REQUESTED = "snippet-reanalysis-requested";
+
   private SnippetMessages() {}
 
   /**
@@ -113,4 +120,18 @@ public final class SnippetMessages {
 
   /** Consumed as {@link #PARSER_RELEASED}: a new parser version was released. */
   public record LanguageReleased(@NotBlank String language, String version) {}
+
+  /**
+   * Published to and consumed from the internal stream as {@link #SNIPPET_REANALYSIS_REQUESTED}.
+   */
+  public record ReanalysisRequest(
+      @NotNull UUID snippetId, boolean lint, boolean format, Boolean tests) {
+    public ReanalysisRequest {
+      tests = Boolean.TRUE.equals(tests);
+    }
+
+    public ReanalysisRequest(UUID snippetId, boolean lint, boolean format) {
+      this(snippetId, lint, format, false);
+    }
+  }
 }

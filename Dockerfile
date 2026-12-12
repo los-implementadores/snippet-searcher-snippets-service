@@ -26,8 +26,10 @@ COPY --from=app /libs/app.jar app.jar
 COPY --from=app /newrelic newrelic
 USER app
 EXPOSE 8080
+# The production profile turns on JSON logs (application-production.yml).
 # The agent stays off until the environment turns it on with a license key
 # (NEW_RELIC_AGENT_ENABLED=true and NEW_RELIC_LICENSE_KEY).
-ENV NEW_RELIC_APP_NAME=snippets \
+ENV SPRING_PROFILES_ACTIVE=production \
+    NEW_RELIC_APP_NAME=snippets \
     NEW_RELIC_AGENT_ENABLED=false
 ENTRYPOINT ["java", "-javaagent:/app/newrelic/newrelic.jar", "-jar", "/app/app.jar"]

@@ -3,6 +3,7 @@ package org.snippetsearcher.snippets.snippet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.snippetsearcher.snippets.events.EventPublisher;
@@ -15,6 +16,10 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * Applies the messages that arrive on the inbound stream. Every operation is safe to repeat:
  * results for an older revision are discarded and sharing twice changes nothing.
+ *
+ * <p>If a snippet changes while a message is being applied (an edit, or another message), the
+ * transaction fails with an optimistic locking error. That is a {@link RuntimeException}, so the
+ * message stays pending and is retried against the current state.
  */
 @Service
 @Transactional
@@ -25,12 +30,17 @@ public class SnippetMessageService {
   private final SnippetRepository snippets;
   private final SnippetContentStore contents;
   private final EventPublisher events;
+  private final TestRunRequester tests;
 
   public SnippetMessageService(
-      SnippetRepository snippets, SnippetContentStore contents, EventPublisher events) {
+      SnippetRepository snippets,
+      SnippetContentStore contents,
+      EventPublisher events,
+      TestRunRequester tests) {
     this.snippets = snippets;
     this.contents = contents;
     this.events = events;
+    this.tests = tests;
   }
 
   public void applyLint(SnippetMessages.LintResult result) {
@@ -52,9 +62,9 @@ public class SnippetMessageService {
 
   /**
    * A language service formatted a snippet. If the result answers the current format request, the
-   * snippet points to it and the previous formatted version is deleted; otherwise it is discarded
-   * and, if it was written to the bucket, deleted too. Results that still carry the content inline
-   * are stored under the key of their revision.
+   * snippet points to it and the previous formatted version is deleted once that commits; otherwise
+   * it is discarded and, if it was written to the bucket, deleted too. Results that still carry the
+   * content inline are stored under the key of their revision.
    *
    * @throws UnprocessableMessageException if the result has neither key nor content, or its key is
    *     not the one this service handed out for that revision
@@ -78,11 +88,15 @@ public class SnippetMessageService {
       discard(written && !key.key().equals(previous), key);
       return;
     }
+    // Flushed before touching the bucket: if the snippet changed since it was loaded, this fails
+    // here and the message is retried (and then discarded as outdated) without deleting the
+    // formatted version the snippet still points to.
+    snippets.flush();
     if (!written) {
       contents.saveFormatted(key, result.content());
     }
     if (previous != null && !previous.equals(key.key())) {
-      contents.deleteFormatted(previous);
+      contents.deleteFormattedAfterCommit(previous);
     }
   }
 
@@ -123,46 +137,75 @@ public class SnippetMessageService {
 
   /**
    * The owner changed their lint rules: every snippet of theirs in that language is linted again.
+   * Only the requests are published here, one per snippet ({@link #reanalyze}).
    */
   public void relintOwner(SnippetMessages.OwnerRulesChanged change) {
-    snippets
-        .findByOwnerIdAndLanguage(change.ownerId(), normalize(change.language()))
-        .forEach(this::requestLint);
+    requestReanalysis(
+        snippets.findIdsByOwnerIdAndLanguage(change.ownerId(), normalize(change.language())),
+        true,
+        false);
   }
 
   /**
    * The owner changed their format rules: every snippet of theirs in that language is reformatted.
+   * Only the requests are published here, one per snippet ({@link #reanalyze}).
    */
   public void reformatOwner(SnippetMessages.OwnerRulesChanged change) {
-    snippets
-        .findByOwnerIdAndLanguage(change.ownerId(), normalize(change.language()))
-        .forEach(this::requestFormat);
+    requestReanalysis(
+        snippets.findIdsByOwnerIdAndLanguage(change.ownerId(), normalize(change.language())),
+        false,
+        true);
   }
 
   /**
    * A new version of the language library was released. Its version covers every module, so it may
    * have changed the linter or the formatter: every snippet of the language is linted and formatted
-   * again.
+   * again. Only the requests are published here, one per snippet ({@link #reanalyze}).
    */
   public void revalidateLanguage(SnippetMessages.LanguageReleased release) {
+    requestReanalysis(snippets.findIdsByLanguage(normalize(release.language())), true, true, true);
+  }
+
+  /**
+   * Splits a bulk reprocessing into one internal message per snippet. They are all stored in this
+   * transaction: if it is cut short nothing was requested and the redelivered message starts over;
+   * once it commits, each snippet is processed, retried and dead-lettered on its own.
+   */
+  private void requestReanalysis(List<UUID> ids, boolean lint, boolean format) {
+    requestReanalysis(ids, lint, format, false);
+  }
+
+  private void requestReanalysis(List<UUID> ids, boolean lint, boolean format, boolean runTests) {
+    ids.forEach(
+        id ->
+            events.publishInternal(
+                SnippetMessages.SNIPPET_REANALYSIS_REQUESTED,
+                new SnippetMessages.ReanalysisRequest(id, lint, format, runTests)));
+  }
+
+  /**
+   * One snippet of a bulk reprocessing: asks the language service to lint and/or format it again. A
+   * snippet deleted in the meantime is ignored.
+   */
+  public void reanalyze(SnippetMessages.ReanalysisRequest request) {
     snippets
-        .findByLanguage(normalize(release.language()))
-        .forEach(
+        .findById(request.snippetId())
+        .ifPresentOrElse(
             snippet ->
                 contentOf(snippet)
                     .ifPresent(
                         content -> {
-                          publishLint(snippet, content);
-                          publishFormat(snippet, content);
-                        }));
-  }
-
-  private void requestLint(Snippet snippet) {
-    contentOf(snippet).ifPresent(content -> publishLint(snippet, content));
-  }
-
-  private void requestFormat(Snippet snippet) {
-    contentOf(snippet).ifPresent(content -> publishFormat(snippet, content));
+                          if (request.lint()) {
+                            publishLint(snippet, content);
+                          }
+                          if (request.format()) {
+                            publishFormat(snippet, content);
+                          }
+                          if (request.tests()) {
+                            tests.requestTestRun(snippet);
+                          }
+                        }),
+            () -> LOGGER.info("Ignoring reanalysis of deleted snippet {}", request.snippetId()));
   }
 
   private void publishLint(Snippet snippet, String content) {
@@ -180,11 +223,11 @@ public class SnippetMessageService {
   }
 
   /**
-   * A snippet whose content is missing is skipped, so one broken snippet doesn't stop the rest. If
-   * the bucket is down the exception propagates and the whole message is retried later.
+   * A snippet whose content is missing is skipped. If the bucket is down the exception propagates
+   * and only this snippet's request is retried later (and dead-lettered if it keeps failing).
    */
   private Optional<String> contentOf(Snippet snippet) {
-    Optional<String> content = contents.find(snippet.getId());
+    Optional<String> content = contents.find(snippet.getId(), snippet.getContentRevision());
     if (content.isEmpty()) {
       LOGGER.warn("Skipping snippet {}: its content is missing from the bucket", snippet.getId());
     }
@@ -199,7 +242,7 @@ public class SnippetMessageService {
         snippet.getLanguage(),
         snippet.getVersion(),
         content,
-        contents.contentKey(snippet.getId()),
+        contents.contentKey(snippet.getId(), snippet.getContentRevision()),
         formattedKey,
         revision);
   }

@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
@@ -15,12 +17,14 @@ import org.snippetsearcher.snippets.EventsProbe;
 import org.snippetsearcher.snippets.FakeLanguageRegistry;
 import org.snippetsearcher.snippets.events.UnprocessableMessageException;
 import org.snippetsearcher.snippets.language.LanguageClient;
+import org.snippetsearcher.snippets.storage.ObjectStorage;
 import org.snippetsearcher.snippets.storage.SnippetContentStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
 
@@ -38,7 +42,8 @@ class SnippetMessagesTest {
 
   @Autowired private SnippetService service;
   @Autowired private SnippetRepository snippets;
-  @Autowired private SnippetContentStore contents;
+  @MockitoSpyBean private SnippetContentStore contents;
+  @Autowired private ObjectStorage storage;
   @Autowired private EventsProbe events;
   @MockitoBean private LanguageClient printScript;
 
@@ -58,6 +63,7 @@ class SnippetMessagesTest {
 
     events.receive(
         SnippetMessages.LINT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "PrintScript"));
+    assertThat(events.deliverInternal()).isEmpty();
 
     List<EventsProbe.Published> requests = events.published(SnippetMessages.SNIPPET_NEEDS_LINT);
     assertThat(requests)
@@ -68,7 +74,7 @@ class SnippetMessagesTest {
     assertThat(request.get("content").asString()).isEqualTo(CODE);
     String snippetId = request.get("snippetId").asString();
     assertThat(request.get("contentKey").get("container").asString()).isEqualTo(BUCKET);
-    assertThat(request.get("contentKey").get("key").asString()).isEqualTo(snippetId);
+    assertThat(request.get("contentKey").get("key").asString()).isEqualTo(snippetId + ".1");
     assertThat(request.has("formattedKey")).isFalse();
     assertThat(snippets.findById(first).orElseThrow().getCompliance())
         .isEqualTo(ComplianceStatus.PENDING);
@@ -80,11 +86,12 @@ class SnippetMessagesTest {
 
     events.receive(
         SnippetMessages.FORMAT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
+    events.deliverInternal();
 
     JsonNode request = events.last(SnippetMessages.SNIPPET_NEEDS_FORMAT);
     assertThat(request.get("snippetId").asString()).isEqualTo(id.toString());
     assertThat(request.get("revision").asLong()).isEqualTo(2);
-    assertThat(request.get("contentKey").get("key").asString()).isEqualTo(id.toString());
+    assertThat(request.get("contentKey").get("key").asString()).isEqualTo(id + ".1");
     assertThat(request.get("formattedKey").get("container").asString()).isEqualTo(BUCKET);
     assertThat(request.get("formattedKey").get("key").asString()).isEqualTo(id + ".formatted.2");
   }
@@ -96,6 +103,7 @@ class SnippetMessagesTest {
 
     events.receive(
         SnippetMessages.PARSER_RELEASED, Map.of("language", "printscript", "version", "1.2"));
+    events.deliverInternal();
 
     assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT))
         .extracting(request -> request.payload().get("snippetId").asString())
@@ -108,7 +116,7 @@ class SnippetMessagesTest {
       JsonNode request = format.payload();
       String snippetId = request.get("snippetId").asString();
       assertThat(request.get("revision").asLong()).isEqualTo(2);
-      assertThat(request.get("contentKey").get("key").asString()).isEqualTo(snippetId);
+      assertThat(request.get("contentKey").get("key").asString()).isEqualTo(snippetId + ".1");
       assertThat(request.get("formattedKey").get("container").asString()).isEqualTo(BUCKET);
       assertThat(request.get("formattedKey").get("key").asString())
           .isEqualTo(snippetId + ".formatted.2");
@@ -124,10 +132,11 @@ class SnippetMessagesTest {
         snippets.save(
             new Snippet(
                 UUID.randomUUID(), ANA, new SnippetMetadata("hello", null, "python", "3.12")));
-    contents.save(other.getId(), "print('hello')");
+    contents.save(other.getId(), 0, "print('hello')");
 
     events.receive(
         SnippetMessages.PARSER_RELEASED, Map.of("language", "printscript", "version", "1.2"));
+    events.deliverInternal();
 
     assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT)).isEmpty();
     assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_FORMAT)).isEmpty();
@@ -137,10 +146,11 @@ class SnippetMessagesTest {
   void newParserVersionSkipsSnippetsWhoseContentIsMissing() {
     UUID broken = create(ANA);
     UUID healthy = create(BETO);
-    contents.delete(broken, null);
+    storage.delete(BUCKET, broken + ".1");
 
     events.receive(
         SnippetMessages.PARSER_RELEASED, Map.of("language", "printscript", "version", "1.2"));
+    events.deliverInternal();
 
     assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT))
         .extracting(request -> request.payload().get("snippetId").asString())
@@ -155,14 +165,76 @@ class SnippetMessagesTest {
   void skipsSnippetsWhoseContentIsMissing() {
     UUID broken = create(ANA);
     UUID healthy = create(ANA);
-    contents.delete(broken, null);
+    storage.delete(BUCKET, broken + ".1");
 
     events.receive(
         SnippetMessages.LINT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
+    events.deliverInternal();
 
     assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT))
         .extracting(request -> request.payload().get("snippetId").asString())
         .containsExactly(healthy.toString());
+  }
+
+  @Test
+  void bulkReprocessingOnlyRequestsOneReanalysisPerSnippet() {
+    UUID first = create(ANA);
+    UUID second = create(ANA);
+
+    events.receive(
+        SnippetMessages.FORMAT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
+
+    assertThat(events.published(SnippetMessages.SNIPPET_REANALYSIS_REQUESTED))
+        .extracting(request -> request.payload().get("snippetId").asString())
+        .containsExactlyInAnyOrder(first.toString(), second.toString());
+    JsonNode request = events.last(SnippetMessages.SNIPPET_REANALYSIS_REQUESTED);
+    assertThat(request.get("lint").asBoolean()).isFalse();
+    assertThat(request.get("format").asBoolean()).isTrue();
+    assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_FORMAT)).isEmpty();
+    assertThat(snippets.findById(first).orElseThrow().getFormatRevision()).isEqualTo(1);
+  }
+
+  @Test
+  void aFailingSnippetOnlyHoldsBackItself() {
+    UUID failing = create(ANA);
+    UUID healthy = create(ANA);
+    doThrow(new IllegalStateException("bucket unavailable")).when(contents).find(failing, 1);
+
+    events.receive(
+        SnippetMessages.LINT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
+
+    assertThat(events.deliverInternal()).containsExactly(failing.toString());
+    assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT))
+        .extracting(request -> request.payload().get("snippetId").asString())
+        .containsExactly(healthy.toString());
+    assertThat(snippets.findById(healthy).orElseThrow().getLintRevision()).isEqualTo(2);
+  }
+
+  @Test
+  void aRetriedReanalysisDoesNotRepeatTheSnippetsAlreadyRequested() {
+    UUID failing = create(ANA);
+    UUID healthy = create(ANA);
+    doThrow(new IllegalStateException("bucket unavailable")).when(contents).find(failing, 1);
+    events.receive(
+        SnippetMessages.LINT_RULES_CHANGED, Map.of("ownerId", ANA, "language", "printscript"));
+    events.deliverInternal();
+
+    doCallRealMethod().when(contents).find(failing, 1);
+    assertThat(events.deliverInternal()).isEmpty();
+
+    assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT))
+        .extracting(request -> request.payload().get("snippetId").asString())
+        .containsExactly(healthy.toString(), failing.toString());
+  }
+
+  @Test
+  void ignoresReanalysisOfDeletedSnippets() {
+    Map<String, Object> request =
+        Map.of("snippetId", UUID.randomUUID(), "lint", true, "format", true);
+
+    assertThatCode(() -> events.receive(SnippetMessages.SNIPPET_REANALYSIS_REQUESTED, request))
+        .doesNotThrowAnyException();
+    assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT)).isEmpty();
   }
 
   @Test
@@ -172,6 +244,8 @@ class SnippetMessagesTest {
 
     events.receive("message-1", SnippetMessages.LINT_RULES_CHANGED, rulesChanged);
     events.receive("message-1", SnippetMessages.LINT_RULES_CHANGED, rulesChanged);
+    events.deliverInternal();
+    events.deliverInternal();
 
     assertThat(events.published(SnippetMessages.SNIPPET_NEEDS_LINT)).hasSize(1);
     assertThat(snippets.findById(id).orElseThrow().getLintRevision()).isEqualTo(2);
@@ -188,7 +262,7 @@ class SnippetMessagesTest {
 
   @Test
   void ignoresTypesItDoesNotReactTo() {
-    assertThatCode(() -> events.receive("tests-finished", Map.of())).doesNotThrowAnyException();
+    assertThatCode(() -> events.receive("snippet-executed", Map.of())).doesNotThrowAnyException();
   }
 
   @Test
