@@ -45,6 +45,7 @@ storage:
 events:
   outbound-stream: ${EVENTS_OUTBOUND_STREAM:snippets.out}
   inbound-streams: ${EVENTS_INBOUND_STREAMS:printscript.out,permissions.out}
+  internal-stream: ${EVENTS_INTERNAL_STREAM:snippets.internal}
   dead-letter-stream: ${EVENTS_DEAD_LETTER_STREAM:snippets.dead}
   consumer-group: snippets
   # One name per replica (in Swarm, each container has its own hostname)

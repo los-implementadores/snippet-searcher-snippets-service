@@ -14,7 +14,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Moves stored events from the outbox to the outbound stream, oldest first. An event is deleted
+ * Moves stored events from the outbox to the outbound or internal stream, oldest first. An event is deleted
  * from the outbox only after Redis accepted it, so a crash in between publishes it twice, never
  * zero times: consumers deduplicate by message id.
  *
@@ -66,7 +66,10 @@ public class OutboxRelay {
             .opsForStream()
             .add(
                 StreamRecords.newRecord()
-                    .in(properties.outboundStream())
+                    .in(
+                        event.internal()
+                            ? properties.internalStream()
+                            : properties.outboundStream())
                     .ofMap(event.message().toFields()));
       } catch (DataAccessException e) {
         LOGGER.warn(
@@ -79,7 +82,7 @@ public class OutboxRelay {
 
   private List<Pending> nextBatch() {
     return jdbc.query(
-        "SELECT position, message_id, type, correlation_id, payload, trace_headers"
+        "SELECT position, message_id, type, correlation_id, payload, trace_headers, internal"
             + " FROM outbox_message"
             + " ORDER BY position LIMIT ?"
             + " FOR UPDATE SKIP LOCKED",
@@ -91,9 +94,10 @@ public class OutboxRelay {
                     row.getString("type"),
                     row.getString("correlation_id"),
                     row.getString("payload"),
-                    row.getString("trace_headers"))),
+                    row.getString("trace_headers")),
+                row.getBoolean("internal")),
         properties.batchSize());
   }
 
-  private record Pending(long position, EventMessage message) {}
+  private record Pending(long position, EventMessage message, boolean internal) {}
 }

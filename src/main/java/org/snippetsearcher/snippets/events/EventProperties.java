@@ -2,6 +2,7 @@ package org.snippetsearcher.snippets.events;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.stream.Stream;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
@@ -15,6 +16,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param outboundStream where this service publishes what happened to its snippets
  * @param inboundStreams the other services' outbound streams this service reacts to: one per
  *     language service, plus the permissions service
+ * @param internalStream where this service sends messages to itself (e.g. one reanalysis request
+ *     per snippet); only this service consumes it
  * @param deadLetterStream where messages that could not be processed end up
  * @param consumerGroup consumer group shared by every replica of this service
  * @param consumerName name of this replica inside the group
@@ -29,6 +32,7 @@ public record EventProperties(
     @DefaultValue("true") boolean enabled,
     @DefaultValue("snippets.out") String outboundStream,
     @DefaultValue({"printscript.out", "permissions.out"}) List<String> inboundStreams,
+    @DefaultValue("snippets.internal") String internalStream,
     @DefaultValue("snippets.dead") String deadLetterStream,
     @DefaultValue("snippets") String consumerGroup,
     @DefaultValue("snippets") String consumerName,
@@ -39,5 +43,10 @@ public record EventProperties(
 
   public EventProperties {
     inboundStreams = List.copyOf(inboundStreams);
+  }
+
+  /** Every stream this service consumes: the other services' and its own internal one. */
+  public List<String> consumedStreams() {
+    return Stream.concat(inboundStreams.stream(), Stream.of(internalStream)).toList();
   }
 }

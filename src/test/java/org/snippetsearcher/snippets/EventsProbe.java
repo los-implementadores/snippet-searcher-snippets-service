@@ -1,5 +1,6 @@
 package org.snippetsearcher.snippets;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.snippetsearcher.snippets.events.EventMessage;
@@ -43,6 +44,34 @@ public class EventsProbe {
       throw new AssertionError("Nothing of type " + type + " was published");
     }
     return events.get(events.size() - 1).payload();
+  }
+
+  /**
+   * Delivers what the service published to its internal stream, as the consumer would: each message
+   * on its own. Returns the snippet ids of the messages that failed (the consumer would retry them
+   * and, in the end, move them to the dead letter stream). Already delivered messages are skipped
+   * by id.
+   */
+  public List<String> deliverInternal() {
+    List<EventMessage> pending =
+        jdbc.query(
+            "SELECT message_id, type, correlation_id, payload FROM outbox_message"
+                + " WHERE internal ORDER BY position",
+            (row, index) ->
+                new EventMessage(
+                    row.getString("message_id"),
+                    row.getString("type"),
+                    row.getString("correlation_id"),
+                    row.getString("payload")));
+    List<String> failed = new ArrayList<>();
+    for (EventMessage message : pending) {
+      try {
+        dispatcher.dispatch(message);
+      } catch (RuntimeException e) {
+        failed.add(read(message.payload()).get("snippetId").asString());
+      }
+    }
+    return failed;
   }
 
   public void receive(String type, Object payload) {
