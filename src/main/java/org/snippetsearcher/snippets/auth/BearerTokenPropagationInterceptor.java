@@ -1,6 +1,7 @@
 package org.snippetsearcher.snippets.auth;
 
 import java.io.IOException;
+import org.snippetsearcher.snippets.observability.CorrelationId;
 import org.springframework.http.HttpRequest;
 import org.springframework.http.client.ClientHttpRequestExecution;
 import org.springframework.http.client.ClientHttpRequestInterceptor;
@@ -12,7 +13,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * Forwards the caller's JWT to the language service when validating a snippet, so it can authorize
- * the request as the same user.
+ * the request as the same user, and the request's correlation id, so its logs carry the same one.
  */
 @Component
 public class BearerTokenPropagationInterceptor implements ClientHttpRequestInterceptor {
@@ -24,6 +25,7 @@ public class BearerTokenPropagationInterceptor implements ClientHttpRequestInter
     if (authentication instanceof JwtAuthenticationToken jwtAuthentication) {
       request.getHeaders().setBearerAuth(jwtAuthentication.getToken().getTokenValue());
     }
+    CorrelationId.current().ifPresent(id -> request.getHeaders().set(CorrelationId.HEADER, id));
     return execution.execute(request, body);
   }
 }
