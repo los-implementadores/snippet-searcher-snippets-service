@@ -33,7 +33,7 @@ Testcontainers. Same quality gates as PrintScript: Spotless (google-java-format)
 ./gradlew installGitHooks  # pre-commit / pre-push hooks
 ```
 
-`RedisStreamsTest` runs against a real Redis with Testcontainers and is skipped when Docker isn't
+`RedisStreamsTest` and `StreamRetentionTest` run against a real Redis with Testcontainers and is skipped when Docker isn't
 available. `src/test/resources/docker-java.properties` pins the Docker API version, because Docker
 Engine 29 rejects the old one Testcontainers 1.21 asks for by default.
 
@@ -53,6 +53,7 @@ AUTH_ISSUER_URI=https://<tenant>.auth0.com/ AUTH_AUDIENCE=<api-audience> ./gradl
 | `EVENTS_OUTBOUND_STREAM` | `snippets.out` |
 | `EVENTS_INBOUND_STREAMS` | `printscript.out,permissions.out` (one per language service, plus permissions) |
 | `EVENTS_DEAD_LETTER_STREAM` | `snippets.dead` |
+| `EVENTS_RETENTION` | `7d` (how long entries and processed ids are kept, see [Retention](#retention)) |
 | `STORAGE_TYPE` | `asset-service` (`in-memory` only for tests) |
 | `ASSET_SERVICE_URL` | `http://localhost:8081` |
 | `STORAGE_CONTAINER` | `snippets` |
@@ -275,6 +276,21 @@ traceHeaders  {"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b71692033
 - When rules change, a snippet whose content is missing from the bucket is skipped and the rest
   are processed (US #12, #15). If the bucket is down, the whole message is retried later.
 
+### Retention
+
+Every hour `events.EventRetention` deletes what is older than `events.retention` (7 days):
+
+- the entries of `snippets.out` and `snippets.dead` (`XTRIM MINID`). By age, not by length, so a
+  consumer that fell behind loses nothing newer than the retention.
+- the ids in `processed_message`: a message that old is no longer in its stream, so it can't come
+  again.
+
+Each service trims only the streams it publishes to: `printscript.out` and `permissions.out` are
+trimmed by their producers, which should keep their messages no longer than this retention.
+
+A service that creates its consumer group on `snippets.out` from `0-0` to rebuild its state from
+history (permissions, for snippet owners) only sees the last `events.retention` of it.
+
 ## Bucket
 
 The service only knows `storage.ObjectStorage` (`put`, `get`, `delete`). `AssetServiceObjectStorage`
@@ -292,6 +308,6 @@ when its result arrives.
   course.
 - US #16 (run every test on each update): the language service would need the tests in
   `snippet-saved`, and there is no `tests-result` message yet.
-- Streams and `processed_message` are never trimmed.
+- The length of the streams and the lag of the consumers are not measured yet (#16).
 - Events still carry `content` and re-emitting `snippet-needs-*` still downloads each snippet's code,
   until the language services read by key (claim check transition).

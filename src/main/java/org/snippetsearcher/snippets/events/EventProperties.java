@@ -21,6 +21,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param batchSize messages read, retried or relayed per poll, per stream
  * @param retryAfter how long a failed message waits before it is retried
  * @param maxDeliveries attempts before a message is moved to the dead letter stream
+ * @param retention how long entries stay in the outbound and dead letter streams, and ids in {@code
+ *     processed_message}, before {@link EventRetention} deletes them
  */
 @ConfigurationProperties("events")
 public record EventProperties(
@@ -32,7 +34,8 @@ public record EventProperties(
     @DefaultValue("snippets") String consumerName,
     @DefaultValue("100") int batchSize,
     @DefaultValue("30s") Duration retryAfter,
-    @DefaultValue("5") int maxDeliveries) {
+    @DefaultValue("5") int maxDeliveries,
+    @DefaultValue("7d") Duration retention) {
 
   public EventProperties {
     inboundStreams = List.copyOf(inboundStreams);
