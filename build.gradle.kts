@@ -84,11 +84,6 @@ tasks.withType<Test> {
     useJUnitPlatform()
 }
 
-// Fixed name so the Dockerfile and the CI don't depend on the project name or version.
-tasks.bootJar {
-    archiveFileName.set("app.jar")
-}
-
 // Puts the agent and its config side by side in build/newrelic: the agent reads newrelic.yml from
 // the directory of newrelic.jar.
 val copyNewRelic by tasks.registering(Sync::class) {
