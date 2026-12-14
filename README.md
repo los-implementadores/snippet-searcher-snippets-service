@@ -67,6 +67,7 @@ AUTH_ISSUER_URI=https://<tenant>.auth0.com/ AUTH_AUDIENCE=<api-audience> ./gradl
 | `STORAGE_CONTAINER` | `snippets` |
 | `PRINTSCRIPT_SERVICE_URL` | `http://localhost:8082` |
 | `TEST_RUN_TIMEOUT` | `30s`: how long a test run stream stays open, and the most a user's run lock lives |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` (comma separated). Origins the browser may call the API and open the run WebSocket from. In the stack: `https://${DOMAIN}` |
 | `NEW_RELIC_AGENT_ENABLED` | `false` (Docker image only) |
 | `NEW_RELIC_LICENSE_KEY` | required when the agent is enabled |
 

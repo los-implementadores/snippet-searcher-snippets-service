@@ -1,15 +1,21 @@
 package org.snippetsearcher.snippets.auth;
 
+import java.util.List;
 import org.snippetsearcher.snippets.execution.RunSocketConfig;
+import org.snippetsearcher.snippets.observability.CorrelationId;
 import org.snippetsearcher.snippets.observability.UserMdcFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 /**
  * Every endpoint except health requires a bearer JWT issued by the OAuth provider (Auth0). The
@@ -38,5 +44,22 @@ public class SecurityConfig {
         .oauth2ResourceServer(oauth -> oauth.jwt(Customizer.withDefaults()))
         .addFilterAfter(new UserMdcFilter(), BearerTokenAuthenticationFilter.class)
         .build();
+  }
+
+  /**
+   * Origins from {@code cors.allowed-origins}. Matters when the UI calls the service from another
+   * origin (the Vite dev server); behind the proxy the UI and the API share one.
+   */
+  @Bean
+  CorsConfigurationSource corsConfigurationSource(CorsProperties cors) {
+    CorsConfiguration config = new CorsConfiguration();
+    config.setAllowedOrigins(cors.allowedOrigins());
+    config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+    config.setAllowedHeaders(
+        List.of(HttpHeaders.AUTHORIZATION, HttpHeaders.CONTENT_TYPE, CorrelationId.HEADER));
+    config.setExposedHeaders(List.of(CorrelationId.HEADER, HttpHeaders.CONTENT_DISPOSITION));
+    UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+    source.registerCorsConfiguration("/**", config);
+    return source;
   }
 }

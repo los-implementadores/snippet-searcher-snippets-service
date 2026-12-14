@@ -1,17 +1,20 @@
 package org.snippetsearcher.snippets.execution;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
+import java.net.URI;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,6 +41,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketHandler;
+import org.springframework.web.socket.WebSocketHttpHeaders;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
@@ -173,11 +177,36 @@ class RunSocketTest {
     assertThat(browser.closed().getCode()).isEqualTo(CloseStatus.BAD_DATA.getCode());
   }
 
+  @Test
+  void aConfiguredOriginMayOpenTheSocket() throws Exception {
+    Client browser = connect(snippetId, "http://ui.test");
+
+    browser.send(auth(OWNER_TOKEN));
+
+    assertThat(browser.next()).isEqualTo("{\"type\":\"output\",\"line\":\"N?\"}");
+  }
+
+  @Test
+  void anotherOriginIsRejectedAtTheHandshake() {
+    assertThatThrownBy(() -> connect(snippetId, "http://evil.test"))
+        .isInstanceOf(ExecutionException.class)
+        .hasStackTraceContaining("403");
+  }
+
   private Client connect(UUID id) throws Exception {
+    return connect(id, null);
+  }
+
+  private Client connect(UUID id, String origin) throws Exception {
+    WebSocketHttpHeaders headers = new WebSocketHttpHeaders();
+    if (origin != null) {
+      headers.setOrigin(origin);
+    }
     Client client = new Client();
     client.session =
         new StandardWebSocketClient()
-            .execute(client, "ws://localhost:" + port + "/snippets/" + id + "/run")
+            .execute(
+                client, headers, URI.create("ws://localhost:" + port + "/snippets/" + id + "/run"))
             .get(5, TimeUnit.SECONDS);
     return client;
   }
