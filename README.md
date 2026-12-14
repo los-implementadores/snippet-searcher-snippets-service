@@ -85,20 +85,28 @@ Same pipeline as the service template (`.github/workflows/ci-cd.yml`):
 |---|---|---|
 | `feature/*` | — | PR to `dev` or `main`: build and tests only |
 | `dev` | dev | `ghcr.io/los-implementadores/snippet-searcher-snippets-service:dev` and `:dev-<sha>` |
-| `main` | prod | `ghcr.io/los-implementadores/snippet-searcher-snippets-service:prod` and `:prod-<sha>` |
+| `main` | prod | `ghcr.io/los-implementadores/snippet-searcher-snippets-service:prod` and `:prod-<sha>`: the dev image, not rebuilt |
 
 The tags with a sha never change: they are there to roll back to a previous version.
+
+**Build once, deploy many.** Only `dev` compiles. A push to `main` builds nothing: it finds the dev
+commit with exactly the same code and tags that image as `:prod`, with the same digest. So prod runs
+the image that already passed the tests and ran in dev, and `main` only gets code that went through
+`dev`: a fix pushed straight to `main` fails the promotion.
 
 - **Build & Test** runs `./gradlew build`: format, Checkstyle, PMD, tests and the coverage minimum.
   It uploads the test and coverage reports (`coverage-report`) even when the build fails. A separate step runs
   `copyNewRelic`, with up to four attempts and waits of 15, 30 and 60 seconds for temporary download
   failures. It reuses the Gradle dependency cache; retries don't rerun the build or tests. On a push
-  to `dev` or `main` it also uploads the jar (`build/libs/app.jar`) and the New Relic agent
+  to `dev` it also uploads the jar (`build/libs/app.jar`) and the New Relic agent
   (`build/newrelic`) as the `app` artifact.
-- **Publish image** (pushes only) builds the image with that artifact, without running Gradle: the
+- **Publish image** (pushes to `dev`) builds the image with that artifact, without running Gradle: the
   CI replaces the Dockerfile's `app` stage with a build context of the same name
   (`build-contexts: app=app-build`), so the image carries the jar of the same commit and run that
   passed the tests.
+- **Promote to prod** (pushes to `main`) looks for the dev commit with the same tree, waits for
+  its `:dev-<sha>` if that run is still publishing, and copies it as `:prod` and `:prod-<sha>` with
+  `docker buildx imagetools create`. It checks that both tags have the source's manifest.
 
 Locally, `docker compose up --build` still compiles from the code. To build the image from a jar you
 already built, like the CI does:
