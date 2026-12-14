@@ -25,13 +25,19 @@ services it reacts to publish what happens to them, with its own consumer group 
 ## Stack
 
 Java 21, Spring Boot 4.1, Gradle (Kotlin DSL), Postgres + Flyway, Redis Streams, JUnit 5 +
-Testcontainers. Same quality gates as PrintScript: Spotless (google-java-format), Checkstyle, PMD.
+Testcontainers. Same quality gates as PrintScript: Spotless (google-java-format), Checkstyle, PMD, and a JaCoCo
+coverage minimum.
 
 ```bash
-./gradlew build            # compile + spotless + checkstyle + pmd + tests
+./gradlew build            # compile + spotless + checkstyle + pmd + tests + coverage minimum
 ./gradlew spotlessApply    # format
 ./gradlew installGitHooks  # pre-commit / pre-push hooks
 ```
+
+Coverage: `./gradlew test` writes the JaCoCo report to `build/reports/jacoco/test/html`. `check`
+(and so `build`, and the pre-push hook) fails below 85% of lines or 75% of branches, and says how
+much it got. `SnippetsApplication`, the `*Properties` records and `SchedulingConfig` are left out:
+they have no logic. The minimum goes up, never down.
 
 `RedisStreamsTest` and `StreamRetentionTest` run against a real Redis with Testcontainers and are skipped when Docker isn't
 available. `src/test/resources/docker-java.properties` pins the Docker API version, because Docker
@@ -82,7 +88,8 @@ Same pipeline as the service template (`.github/workflows/ci-cd.yml`):
 
 The tags with a sha never change: they are there to roll back to a previous version.
 
-- **Build & Test** runs `./gradlew build`: format, Checkstyle, PMD and tests. A separate step runs
+- **Build & Test** runs `./gradlew build`: format, Checkstyle, PMD, tests and the coverage minimum.
+  It uploads the test and coverage reports (`coverage-report`) even when the build fails. A separate step runs
   `copyNewRelic`, with up to four attempts and waits of 15, 30 and 60 seconds for temporary download
   failures. It reuses the Gradle dependency cache; retries don't rerun the build or tests. On a push
   to `dev` or `main` it also uploads the jar (`build/libs/app.jar`) and the New Relic agent
