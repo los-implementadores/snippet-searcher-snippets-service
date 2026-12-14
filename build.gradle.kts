@@ -2,6 +2,7 @@ plugins {
     java
     checkstyle
     pmd
+    jacoco
     id("org.springframework.boot") version "4.1.3"
     id("io.spring.dependency-management") version "1.1.7"
     id("com.diffplug.spotless") version "7.2.1"
@@ -85,6 +86,49 @@ spotless {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    finalizedBy(tasks.jacocoTestReport)
+}
+
+// Classes with no logic of their own, left out of the coverage report and the minimum: the Spring
+// Boot entry point, the @ConfigurationProperties records (*Properties: the values come from the
+// YAML) and SchedulingConfig (only annotations). Same rule as printscript-service.
+val coverageExclusions =
+    listOf(
+        "org/snippetsearcher/snippets/SnippetsApplication.class",
+        "**/*Properties.class",
+        "**/SchedulingConfig.class",
+    )
+
+fun coveredClasses() = sourceSets.main.get().output.asFileTree.matching { exclude(coverageExclusions) }
+
+tasks.jacocoTestReport {
+    classDirectories.setFrom(coveredClasses())
+    reports {
+        xml.required.set(true)
+        html.required.set(true)
+    }
+}
+
+// Fails the build if coverage drops below the minimum, and says how much it got and how much was
+// required. The minimum goes up, never down.
+tasks.jacocoTestCoverageVerification {
+    classDirectories.setFrom(coveredClasses())
+    violationRules {
+        rule {
+            limit {
+                counter = "LINE"
+                minimum = "0.85".toBigDecimal()
+            }
+            limit {
+                counter = "BRANCH"
+                minimum = "0.75".toBigDecimal()
+            }
+        }
+    }
+}
+
+tasks.check {
+    dependsOn(tasks.jacocoTestCoverageVerification)
 }
 
 // Fixed name so the Dockerfile and the CI don't depend on the project name or version.
