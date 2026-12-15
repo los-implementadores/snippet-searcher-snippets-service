@@ -11,8 +11,6 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import jakarta.servlet.http.HttpServletResponse;
-import java.util.HashMap;
-import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -89,14 +87,14 @@ class RequestLogFilterTest {
         .singleElement()
         .satisfies(
             line ->
-                assertThat(fields(line))
+                assertThat(line.getMDCPropertyMap())
                     .containsEntry("method", "GET")
                     .containsEntry("path", "/snippets/" + id)
                     .containsEntry("route", "/snippets/{id}")
-                    .containsEntry("status", 404)
+                    .containsEntry("status", "404")
                     .containsEntry("snippetId", id)
                     .hasEntrySatisfying(
-                        "durationMs", duration -> assertThat(duration).isInstanceOf(Long.class)));
+                        "durationMs", duration -> assertThat(duration).matches("\\d+")));
   }
 
   @Test
@@ -169,10 +167,28 @@ class RequestLogFilterTest {
     assertThat(logged.list).isEmpty();
   }
 
-  private static Map<String, Object> fields(ILoggingEvent line) {
-    Map<String, Object> fields = new HashMap<>();
-    line.getKeyValuePairs().forEach(pair -> fields.put(pair.key, pair.value));
-    return fields;
+  /** The New Relic agent forwards the log context, and drops SLF4J key-value pairs. */
+  @Test
+  void putsTheFieldsInTheLogContextOnlyForItsLine() throws Exception {
+    new RequestLogFilter()
+        .doFilter(
+            new MockHttpServletRequest("DELETE", "/whatever"),
+            new MockHttpServletResponse(),
+            (request, response) -> ((HttpServletResponse) response).setStatus(204));
+
+    assertThat(logged.list)
+        .singleElement()
+        .satisfies(
+            line -> {
+              assertThat(line.getKeyValuePairs()).isNullOrEmpty();
+              assertThat(line.getMDCPropertyMap())
+                  .containsEntry("method", "DELETE")
+                  .containsEntry("path", "/whatever")
+                  .containsEntry("status", "204")
+                  .containsKey("durationMs");
+            });
+    assertThat(MDC.get("status")).isNull();
+    assertThat(MDC.get("durationMs")).isNull();
   }
 
   /**
