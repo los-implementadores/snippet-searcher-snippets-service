@@ -11,6 +11,8 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import jakarta.servlet.http.HttpServletResponse;
+import java.util.HashMap;
+import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -75,6 +77,26 @@ class RequestLogFilterTest {
                   .containsEntry(UserMdcFilter.MDC_KEY, "auth0|ana");
             });
     assertThat(MDC.get(UserMdcFilter.MDC_KEY)).isNull();
+  }
+
+  @Test
+  void carriesTheRequestDataAsFieldsNewRelicCanQuery() throws Exception {
+    String id = "00000000-0000-0000-0000-000000000007";
+    mvc.perform(get("/snippets/" + id).with(jwt().jwt(token -> token.subject("auth0|ana"))))
+        .andExpect(status().isNotFound());
+
+    assertThat(logged.list)
+        .singleElement()
+        .satisfies(
+            line ->
+                assertThat(fields(line))
+                    .containsEntry("method", "GET")
+                    .containsEntry("path", "/snippets/" + id)
+                    .containsEntry("route", "/snippets/{id}")
+                    .containsEntry("status", 404)
+                    .containsEntry("snippetId", id)
+                    .hasEntrySatisfying(
+                        "durationMs", duration -> assertThat(duration).isInstanceOf(Long.class)));
   }
 
   @Test
@@ -145,6 +167,12 @@ class RequestLogFilterTest {
             new MockFilterChain());
 
     assertThat(logged.list).isEmpty();
+  }
+
+  private static Map<String, Object> fields(ILoggingEvent line) {
+    Map<String, Object> fields = new HashMap<>();
+    line.getKeyValuePairs().forEach(pair -> fields.put(pair.key, pair.value));
+    return fields;
   }
 
   /**
