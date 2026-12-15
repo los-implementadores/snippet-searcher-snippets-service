@@ -78,6 +78,26 @@ class RequestLogFilterTest {
   }
 
   @Test
+  void carriesTheRequestDataAsFieldsNewRelicCanQuery() throws Exception {
+    String id = "00000000-0000-0000-0000-000000000007";
+    mvc.perform(get("/snippets/" + id).with(jwt().jwt(token -> token.subject("auth0|ana"))))
+        .andExpect(status().isNotFound());
+
+    assertThat(logged.list)
+        .singleElement()
+        .satisfies(
+            line ->
+                assertThat(line.getMDCPropertyMap())
+                    .containsEntry("method", "GET")
+                    .containsEntry("path", "/snippets/" + id)
+                    .containsEntry("route", "/snippets/{id}")
+                    .containsEntry("status", "404")
+                    .containsEntry("snippetId", id)
+                    .hasEntrySatisfying(
+                        "durationMs", duration -> assertThat(duration).matches("\\d+")));
+  }
+
+  @Test
   void logsARejectedRequestAsAWarningWithItsCorrelationId() throws Exception {
     mvc.perform(get("/snippets").header(CorrelationId.HEADER, "abc"))
         .andExpect(status().isUnauthorized());
@@ -145,6 +165,30 @@ class RequestLogFilterTest {
             new MockFilterChain());
 
     assertThat(logged.list).isEmpty();
+  }
+
+  /** The New Relic agent forwards the log context, and drops SLF4J key-value pairs. */
+  @Test
+  void putsTheFieldsInTheLogContextOnlyForItsLine() throws Exception {
+    new RequestLogFilter()
+        .doFilter(
+            new MockHttpServletRequest("DELETE", "/whatever"),
+            new MockHttpServletResponse(),
+            (request, response) -> ((HttpServletResponse) response).setStatus(204));
+
+    assertThat(logged.list)
+        .singleElement()
+        .satisfies(
+            line -> {
+              assertThat(line.getKeyValuePairs()).isNullOrEmpty();
+              assertThat(line.getMDCPropertyMap())
+                  .containsEntry("method", "DELETE")
+                  .containsEntry("path", "/whatever")
+                  .containsEntry("status", "204")
+                  .containsKey("durationMs");
+            });
+    assertThat(MDC.get("status")).isNull();
+    assertThat(MDC.get("durationMs")).isNull();
   }
 
   /**

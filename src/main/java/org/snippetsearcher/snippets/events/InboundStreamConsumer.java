@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.domain.Range;
@@ -45,6 +46,15 @@ import tools.jackson.databind.ObjectMapper;
 public class InboundStreamConsumer {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(InboundStreamConsumer.class);
+
+  /**
+   * Fields of the message being processed, in the log context: every line written meanwhile (the
+   * handlers' too) carries them, so New Relic can filter by message.
+   */
+  static final String MESSAGE_ID = "messageId";
+
+  static final String MESSAGE_TYPE = "messageType";
+  static final String STREAM = "stream";
   private static final Pattern TYPE_NAME = Pattern.compile("[a-z0-9-]{1,64}");
 
   private final StringRedisTemplate redis;
@@ -142,20 +152,39 @@ public class InboundStreamConsumer {
   }
 
   private void process(MapRecord<String, Object, Object> record, EventMessage message) {
+    long start = System.nanoTime();
+    MDC.put(MESSAGE_ID, message.id());
+    MDC.put(MESSAGE_TYPE, String.valueOf(message.type()));
+    MDC.put(STREAM, record.getStream());
     try {
       dispatcher.dispatch(message);
       acknowledge(record);
     } catch (UnprocessableMessageException e) {
-      LOGGER.error(
-          "Message {} ({}) cannot be processed: {}", message.id(), message.type(), e.getMessage());
+      MessageOutcome.log(
+          MessageOutcome.DEAD_LETTER,
+          start,
+          () ->
+              LOGGER.error(
+                  "Message {} ({}) cannot be processed: {}",
+                  message.id(),
+                  message.type(),
+                  e.getMessage()));
       deadLetter(record, e.getMessage());
     } catch (RuntimeException e) {
-      LOGGER.warn(
-          "Message {} ({}) failed and will be retried in {}",
-          message.id(),
-          message.type(),
-          properties.retryAfter(),
-          e);
+      MessageOutcome.log(
+          MessageOutcome.RETRY,
+          start,
+          () ->
+              LOGGER.warn(
+                  "Message {} ({}) failed and will be retried in {}",
+                  message.id(),
+                  message.type(),
+                  properties.retryAfter(),
+                  e));
+    } finally {
+      MDC.remove(MESSAGE_ID);
+      MDC.remove(MESSAGE_TYPE);
+      MDC.remove(STREAM);
     }
   }
 
