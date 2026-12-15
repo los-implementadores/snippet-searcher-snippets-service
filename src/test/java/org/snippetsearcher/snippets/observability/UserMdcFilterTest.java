@@ -24,14 +24,17 @@ class UserMdcFilterTest {
     Jwt token = Jwt.withTokenValue("secret").header("alg", "none").subject("auth0|ana").build();
     SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(token));
     AtomicReference<String> seen = new AtomicReference<>();
+    MockHttpServletRequest request = new MockHttpServletRequest();
 
     new UserMdcFilter()
         .doFilter(
-            new MockHttpServletRequest(),
+            request,
             new MockHttpServletResponse(),
-            (request, response) -> seen.set(MDC.get(UserMdcFilter.MDC_KEY)));
+            (req, response) -> seen.set(MDC.get(UserMdcFilter.MDC_KEY)));
 
     assertThat(seen.get()).isEqualTo("auth0|ana");
     assertThat(MDC.get(UserMdcFilter.MDC_KEY)).isNull();
+    // For the request log, which is written after this filter is done
+    assertThat(request.getAttribute(UserMdcFilter.REQUEST_ATTRIBUTE)).isEqualTo("auth0|ana");
   }
 }
