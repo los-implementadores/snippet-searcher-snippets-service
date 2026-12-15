@@ -62,11 +62,17 @@ public class MessageDispatcher {
     }
     MDC.put(CorrelationIds.MDC_KEY, CorrelationIds.orNew(message.correlationId()));
     try {
+      long start = System.nanoTime();
       handle(handler, message);
       jdbc.update(
           "INSERT INTO processed_message (message_id, processed_at) VALUES (?, ?)",
           message.id(),
           OffsetDateTime.now(ZoneOffset.UTC));
+      LOGGER
+          .atInfo()
+          .addKeyValue("outcome", "handled")
+          .addKeyValue("durationMs", (System.nanoTime() - start) / 1_000_000)
+          .log("Handled message {} ({})", message.id(), message.type());
     } finally {
       MDC.remove(CorrelationIds.MDC_KEY);
     }

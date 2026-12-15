@@ -5,17 +5,27 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.slf4j.event.Level;
+import org.slf4j.spi.LoggingEventBuilder;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.servlet.HandlerMapping;
 
 /**
  * Logs one line per request with its final status and duration: 5xx as error, 4xx as warning. The
  * query string is left out because it may carry data that shouldn't end up in the logs.
+ *
+ * <p>Besides the readable message, the line carries its data as fields of their own, so New Relic
+ * can query them ({@code SELECT average(durationMs) FROM Log FACET route}): {@code method}, {@code
+ * path}, {@code route} (the matched pattern, {@code /snippets/{id}}, so every snippet falls in the
+ * same group), {@code status}, {@code durationMs} and the ids in the path ({@code snippetId},
+ * {@code testCaseId}).
  *
  * <p>It runs right after {@link CorrelationIdFilter} and before Spring Security, so requests the
  * security chain rejects (401) are logged too, with their correlation id. The user id is another
@@ -66,13 +76,29 @@ public class RequestLogFilter extends OncePerRequestFilter {
   }
 
   private static void write(HttpServletRequest request, int status, long millis) {
-    String format = "{} {} -> {} ({} ms)";
-    if (status >= 500) {
-      LOGGER.error(format, request.getMethod(), request.getRequestURI(), status, millis);
-    } else if (status >= 400) {
-      LOGGER.warn(format, request.getMethod(), request.getRequestURI(), status, millis);
-    } else {
-      LOGGER.info(format, request.getMethod(), request.getRequestURI(), status, millis);
+    Level level = status >= 500 ? Level.ERROR : status >= 400 ? Level.WARN : Level.INFO;
+    LoggingEventBuilder line =
+        LOGGER
+            .atLevel(level)
+            .addKeyValue("method", request.getMethod())
+            .addKeyValue("path", request.getRequestURI())
+            .addKeyValue("status", status)
+            .addKeyValue("durationMs", millis);
+    Object route = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+    if (route != null) {
+      line = line.addKeyValue("route", route.toString());
     }
+    if (request.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE)
+        instanceof Map<?, ?> variables) {
+      for (Map.Entry<?, ?> variable : variables.entrySet()) {
+        line = line.addKeyValue(fieldName(variable.getKey().toString()), variable.getValue());
+      }
+    }
+    line.log("{} {} -> {} ({} ms)", request.getMethod(), request.getRequestURI(), status, millis);
+  }
+
+  /** Every {@code {id}} in this service's paths is a snippet's ({@code /snippets/{id}}). */
+  private static String fieldName(String pathVariable) {
+    return "id".equals(pathVariable) ? "snippetId" : pathVariable;
   }
 }
